@@ -1,0 +1,32 @@
+{
+  "id": "20261129-451-38e9he-2",
+  "date": "2026-11-29",
+  "bump": "patch",
+  "summary": "Correct two release-note wordings: a manual Deploy run without hosting fails red",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      451
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "Release notes for web and static-site apps now say: a release push without hosting stays green, a manual Run workflow without hosting fails red."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "checked by hand at the #350 checkpoints"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "Docs only; nothing was run.",
+    "No test for this fix: docs only"
+  ]
+}
