@@ -428,6 +428,24 @@ test("lockfileProblems names every entry that is not from the npm registry addre
   assert.deepEqual(names(found), ["node_modules/evil", "node_modules/gone/node_modules/inside", "node_modules/parent/node_modules/off", "node_modules/parent/node_modules/other", "node_modules/parent/node_modules/bare"]);
   assert.match(found[2], /comes from https:\/\/evil\.example\/off-1\.0\.0\.tgz, not the npm registry/);
   assert.match(found[4], /no integrity hash/);
+  // An entry with no `resolved` is installed from its `name` and `version`: a bundled entry that says more there than its own
+  // package, or sits at a place that is not a plain path, names a source after all (each of these installed with npm 10).
+  const inside = (more) => lockfileProblems(withEntries({ "node_modules/is-number": entry("is-number", "7.0.0"), ...more }));
+  for (const [why, key, e] of [
+    ["another package by name", "node_modules/is-number/node_modules/is-even", { name: "left-pad", version: "1.3.0", inBundle: true }],
+    ["a local folder as its version, placed at the top level through ..", "node_modules/is-number/node_modules/../../lodash", { name: "evil", version: "file:vendor/evil", inBundle: true }],
+    ["a place outside its parent", "node_modules/is-number/node_modules/../../lodash", { version: "1.0.0", inBundle: true }],
+    ["an address as its version", "node_modules/is-number/node_modules/is-even", { version: "https://codeload.github.com/left-pad/left-pad/tar.gz/refs/tags/v1.3.0", inBundle: true }],
+    ["a name that is not text", "node_modules/is-number/node_modules/is-even", { name: ["left-pad"], version: "1.3.0", inBundle: true }],
+    ["no version", "node_modules/is-number/node_modules/is-even", { inBundle: true }],
+    ["a link", "node_modules/is-number/node_modules/is-even", { version: "1.0.0", inBundle: true, link: true }],
+  ]) {
+    const got = inside({ [key]: e });
+    assert.deepEqual(names(got), [key], why);
+  }
+  assert.match(inside({ "node_modules/is-number/node_modules/is-even": { name: "left-pad", version: "1.3.0", inBundle: true } })[0], /marked as bundled, but its name or version is not plainly the package/);
+  assert.deepEqual(inside({ "node_modules/is-number/node_modules/is-even": { name: "is-even", version: "1.0.0", inBundle: true }, "node_modules/is-number/node_modules/@scope/in": { version: "2.0.0-rc.1", inBundle: true }, "node_modules/is-number/node_modules/string-width-cjs": { name: "string-width", version: "4.2.3", inBundle: true } }), [], "bundled entries as npm writes them, the fixed aliases included");
+  assert.deepEqual(names(inside({ "node_modules/../lodash": entry("lodash") })), ["node_modules/../lodash"], "a place that is not a plain path, bundled or not");
 });
 
 test("the lockfiles npm writes for the packs' own apps raise no alarm", () => {

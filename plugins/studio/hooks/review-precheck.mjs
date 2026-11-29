@@ -72,8 +72,10 @@ const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "s
  * entry's `dependencies`) proves nothing: those lines are written by hand as easily as the entry.
  * The root package is not an entry, and neither is a package bundled inside another's tarball: npm records no source for those
  * (the parent's hash covers them), so `inBundle` counts only for an entry with no `resolved`, nested under a parent package that is
- * itself listed. A bundled entry that names a source is hand-written and is checked like any other. A lockfile that cannot be
- * read this way is one problem itself.
+ * itself listed, whose place is a plain path and whose `name` and `version` are plainly that package's (npm installs an entry
+ * without `resolved` from those two, so a `file:` path, an address or another name there is a source too). A bundled entry that
+ * names a source in any of these ways is hand-written and is checked like any other. A lockfile that cannot be read this way is
+ * one problem itself.
  */
 export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
@@ -85,15 +87,21 @@ export function lockfileProblems(text, pkgText = null) {
   for (const [key, e] of Object.entries(lock.packages)) {
     if (key === "") continue;
     const parent = key.includes("/node_modules/") ? key.slice(0, key.lastIndexOf("/node_modules/")) : null;
-    if (e?.inBundle === true && e.resolved === undefined && parent && Object.hasOwn(lock.packages, parent)) continue;
-    const why = [];
     const at = key.lastIndexOf("node_modules/");
     const own = at === -1 ? null : key.slice(at + "node_modules/".length);
-    const name = typeof e?.name === "string" ? e.name : own;
+    // The key is a plain path of package folders: a `..` in it would put the package somewhere else than under its parent.
+    const path = key.split(/(?:^|\/)node_modules\//);
+    const placed = path[0] === "" && path.length > 1 && path.slice(1).every((part) => NPM_NAME.test(part));
+    const knownAlias = (n) => Object.hasOwn(KNOWN_ALIASES, own) && KNOWN_ALIASES[own] === n;
+    // Bundled: npm installs an entry with no `resolved` from its `name` and `version`, so those must say nothing but the key's own package.
+    if (e?.inBundle === true && e.resolved === undefined && e.link !== true && parent && Object.hasOwn(lock.packages, parent) && placed && typeof e.version === "string" && SEMVER.test(e.version) && (e.name === undefined || e.name === own || knownAlias(e.name))) continue;
+    const why = [];
+    if (!placed && own !== null) why.push("its place is not a plain path of package folders");
+    const name = typeof e?.name === "string" ? e.name : e?.name === undefined ? own : null;
     const plain = typeof name === "string" && NPM_NAME.test(name) && typeof e?.version === "string" && SEMVER.test(e.version);
-    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link === true ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : "names no source");
+    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link === true ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : e?.inBundle === true ? "marked as bundled, but its name or version is not plainly the package its place says (npm would install what they name)" : "names no source");
     else if (!plain || e.resolved !== `${REGISTRY}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${e.version}.tgz`) why.push(`comes from ${e.resolved.slice(0, 120)}, which is not the npm registry address of ${plain ? `${name}@${e.version}` : "a plain package name and version"}`);
-    else if (name !== own && !(Object.hasOwn(KNOWN_ALIASES, own) && KNOWN_ALIASES[own] === name) && !(key === `node_modules/${own}` && asked(own, name))) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
+    else if (name !== own && !knownAlias(name) && !(key === `node_modules/${own}` && asked(own, name))) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
     if (typeof e?.integrity !== "string" || !/^sha(1|256|384|512)-\S+/.test(e.integrity)) why.push("no integrity hash");
     if (why.length) out.push(`${key}: ${why.join("; ")}`);
   }
