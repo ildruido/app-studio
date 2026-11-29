@@ -11,7 +11,9 @@ export default async function setup() {
   try {
     await pool.query("select 1");
     process.env.TEST_DATABASE_URL = LOCAL;
-    console.warn(`Found the local Postgres, so the database tests run (TEST_DATABASE_URL=${LOCAL}).`);
+    console.warn(
+      `Found the local Postgres, so the database tests run (TEST_DATABASE_URL=${LOCAL}).`,
+    );
   } catch {
     console.warn(
       "\n!! NO DATABASE: the database tests are SKIPPED (the 'skipped' count below), so a green run is NOT a full run.\n" +

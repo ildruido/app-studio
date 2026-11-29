@@ -70,7 +70,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
     secureCookie,
     publicUrl,
     trustProxy: env.TRUST_PROXY === "1",
-    signupLimit: Number.isInteger(Number(env.SIGNUP_LIMIT_PER_HOUR)) && Number(env.SIGNUP_LIMIT_PER_HOUR) > 0 ? Number(env.SIGNUP_LIMIT_PER_HOUR) : 5,
+    signupLimit:
+      Number.isInteger(Number(env.SIGNUP_LIMIT_PER_HOUR)) && Number(env.SIGNUP_LIMIT_PER_HOUR) > 0
+        ? Number(env.SIGNUP_LIMIT_PER_HOUR)
+        : 5,
     testAccount,
     webDir: env.WEB_DIR || null,
   };
