@@ -1,0 +1,50 @@
+{
+  "id": "20261129-446-mlkze2",
+  "date": "2026-11-29",
+  "bump": "patch",
+  "summary": "The review gates check which package a lockfile entry installs, and exempt package.json only when code can rebuild it from the packs",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      446
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "A lockfile entry that installs another package than its name says, or a bundled entry that names its own source, now asks for the deep review and is named.",
+    "A package.json changed by hand is always reviewed, also at start building: only the entries the app's packs ship are taken as the harness's own."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "checked by hand at the #350 checkpoints"
+    },
+    "skipped": [
+      {
+        "id": "sync-and-idempotent",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "helper-agent-sees-app-profile",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "loader-follows-checkout",
+        "reason": "checked by hand at the #350 checkpoints"
+      }
+    ],
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "The gates in a live Project thread: tests ran the scripts in scratch repos; the studio-scratch regression set runs on the release (#457).",
+    "A forged entry in the app's own lock file (#425) still exempts any file, package.json and a pack's pack.json included: accepted as after-1.0 only if the App-Studio Owner confirms.",
+    "An alias that the app's own package.json asks for is trusted as written there; package.json itself is then under review unless a pack ships that entry.",
+    "A lockfile for a mirror registry (.npmrc) is still flagged entry by entry, and a changed .npmrc asks for no deep review (after 1.0).",
+    "Real lockfiles checked for false alarms: web, artifact, web+artifact, static-site, web+ai-web+user+roadmap, and the web server's own (none raised). Other combinations were not generated."
+  ]
+}
