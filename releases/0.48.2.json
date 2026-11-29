@@ -1,0 +1,479 @@
+{
+  "version": "0.48.2",
+  "date": "2026-11-29",
+  "summary": "11 changes",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      362,
+      363,
+      364,
+      365,
+      366,
+      367,
+      441,
+      400,
+      447
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "The Project instructions and CLAUDE.md name roles (the standard thread model, the review model, the strongest model) instead of model names; the Models table in harness-sync/harness.md says which model each role is. Asking for the strongest model now has one meaning, and it runs only when you or a plan ask for it.",
+    "The planner, reviewer and qa agents read the App profile in CLAUDE.md themselves whenever it is not already in their context, so a plan or a QA pass can no longer run without the app's domain rules.",
+    "In discovery, a document's pull request now clearly waits for your approval even when its checks are green, a late approval is merged by a new thread, and research studies do not wait.",
+    "The coordinator names the next discovery document in one line and starts its thread only when you say yes; an instruction that already names the work counts as that yes.",
+    "Test scripts, plans and questions reach you in the thread that produced them; the coordinator only points to the thread (build-feature, release, migrate-app and new-app said otherwise).",
+    "The architecture handoff is reviewed on the review model instead of starting the strongest model without being asked, and it no longer needs app-studio beside the app.",
+    "Nothing changes in how an app is built. After the next sync, two marked parts of an app's CLAUDE.md (the merge rule and the thread reports) get the shorter wording, and the coordinator is asked to re-apply the shorter Project instructions.",
+    "New apps start with a shorter CLAUDE.md (13.1 KB to 10.6 KB). Text outside the marked parts of an existing app's CLAUDE.md is the app's own and is not shortened by a sync.",
+    "At each harness sync you now see a short summary of what the harness delivered in your app; you can also run it any time with the stats command.",
+    "Nothing to do: new apps start with the PRD and backlog files already in place, and the start-building step fills Domain rules and Stack notes from the product foundation and the packs.",
+    "A new app reaches its first feature without three review and QA rounds on files nobody wrote: the bootstrap, \"start building\" and a release that only bumps the version go through; anything written or edited by hand in them is still reviewed. The lockfile npm writes at \"start building\" gets one standard review instead of the deep one, unless code finds a package in it that is not from the npm registry or has no integrity hash.",
+    "A new app is reported as set up only after its repo settings (squash only, auto-merge, delete branch, ruleset on main) are confirmed from GitHub, or by behaviour when they can't be read; until then nothing is merged by the thread"
+  ],
+  "appActions": [],
+  "adminActions": [
+    "Apply the one-time repo settings from the new-app report and say when done; the thread then checks them on GitHub"
+  ],
+  "checks": {
+    "branch": {
+      "none": "internal change, apps never receive it; checked by hand at the #350 checkpoints; checked by hand at the #350 checkpoints (1.0 batch rule 3)"
+    },
+    "skipped": [
+      {
+        "id": "sync-and-idempotent",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "helper-agent-sees-app-profile",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "loader-follows-checkout",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "sync-and-idempotent",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "helper-agent-sees-app-profile",
+        "reason": "checked by hand at the #350 checkpoints"
+      },
+      {
+        "id": "loader-follows-checkout",
+        "reason": "checked by hand at the #350 checkpoints"
+      }
+    ],
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "The scenario has not been run yet: its first run on main in studio-scratch is the rest of D1",
+    "The check name CI gate and the start state (only README.md) are assumed from the artifact pack and may need a fix at the first run",
+    "Whether helper agents get CLAUDE.md in a live Project thread: the headless scratch runs never loaded it, even in the main session, so they only showed what happens when it is missing.",
+    "Reviewer effort, planner effort and the reviewer-deep model were compared on one easy seeded diff that every arm solved, so those pins are kept, not settled; qa never reached the browser; release, test-handoff, harness-idea and human-docs at low effort were not run; the finish reminder was not tested.",
+    "No studio-scratch live check (1.0 batch rule); the reworded agents were checked once, for the planner, in a scratch app.",
+    "No studio-scratch live check (1.0 batch rule): the reworded template, Project instructions and skills were read and linted, not tried in a live Project.",
+    "Whether a build thread in a real app loads build-feature before it starts work: in the routing test no request reached a wrong skill (70 and 73 of 77 right on the first move), but 4 to 7 build or sync requests looked at the bare fixture first.",
+    "No skill was run end to end; the saved coherence-review workflow was not run (the review was done by one thread reading).",
+    "No live check in studio-scratch (1.0 batch rule): the removals were confirmed by running each guarded action once against the hooks in a scratch app, not by a thread on the standard thread model.",
+    "The 2K-token target was not reached: the template is about 2.6K tokens (bytes divided by 4, no tokenizer run).",
+    "Routing test: one run, 68 of 77, no request reached a wrong skill; the misses are 'looked at the repo first' or 'answered without a skill', and the one new repeat miss fails the same way on the untrimmed text.",
+    "A real scheduled run: the first firing is after this merges (the scheduled task is already set, daily 03:14 UTC). Three green days and the forced-failure issue are not seen yet. The weekly opposite check is built and tested but not scheduled (needs a studio-scratch thread in an environment without the launcher).",
+    "Not run on the three real apps (that is the 'done when' check after phase C); the 'came back after a fix' count only sees bugs that name an already-done item; review and QA rounds per item are not recorded, so only the latest verdict is shown.",
+    "No live run of new-app on a truly empty repo; the empty-repo call (create_or_update_file with branch main) is from the e2e run's finding, not re-run",
+    "No live run in a real Project: the gates were replayed on the real commits of the studio-scratch-e2e run (bootstrap, start building, release v0.1.0), the lockfile check on a real npm lockfile of the artifact and web packs (193 entries, none flagged), and in unit tests only; the next idea-to-first-release run at a #350 checkpoint is the live proof.",
+    "The one-line change to new-app's discovery step (install --discovery) was not run through skill-creator test prompts.",
+    "The lockfile check reads where each package comes from and that it has a hash; it does not check the hash against the registry (npm ci does that in CI).",
+    "a full new-app run in a Project with the Admin clicking; the check was run in a private-repo app thread (OK, by Ale) and against studio-scratch-e2e (MISSING); the NOT CONFIRMED fallback was not run for real; legacy branch protection is not read, only rulesets",
+    "A real scheduled run with the heartbeat: the scheduled task's prompt is updated after this merges. Three green days and the forced failure (launcher disabled on a test branch) are the proof and are not done yet."
+  ],
+  "changes": [
+    {
+      "id": "20261127-362-jn9arx",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "one end-to-end scenario for the whole new-app pipeline",
+      "kind": "internal",
+      "refs": {
+        "issues": [
+          362
+        ],
+        "ideas": [],
+        "pr": 440
+      },
+      "appCreator": [],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "internal change, apps never receive it"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "The scenario has not been run yet: its first run on main in studio-scratch is the rest of D1",
+        "The check name CI gate and the start state (only README.md) are assumed from the artifact pack and may need a fix at the first run"
+      ]
+    },
+    {
+      "id": "20261127-363-0dj3ni",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "the first model review: rules name model roles and one table maps them to models, with the strongest model as a third tier used only on request; helper agents read the App profile themselves when it is not in their context",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          363
+        ],
+        "ideas": [],
+        "pr": 433
+      },
+      "appCreator": [
+        "The Project instructions and CLAUDE.md name roles (the standard thread model, the review model, the strongest model) instead of model names; the Models table in harness-sync/harness.md says which model each role is. Asking for the strongest model now has one meaning, and it runs only when you or a plan ask for it.",
+        "The planner, reviewer and qa agents read the App profile in CLAUDE.md themselves whenever it is not already in their context, so a plan or a QA pass can no longer run without the app's domain rules."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "Whether helper agents get CLAUDE.md in a live Project thread: the headless scratch runs never loaded it, even in the main session, so they only showed what happens when it is missing.",
+        "Reviewer effort, planner effort and the reviewer-deep model were compared on one easy seeded diff that every arm solved, so those pins are kept, not settled; qa never reached the browser; release, test-handoff, harness-idea and human-docs at low effort were not run; the finish reminder was not tested.",
+        "No studio-scratch live check (1.0 batch rule); the reworded agents were checked once, for the planner, in a scratch app."
+      ]
+    },
+    {
+      "id": "20261127-364-a7wih2",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "the coherence review before 1.0: discovery sign-off, required checks, who tells the App Creator and model wording no longer contradict each other across the template, the core skills and the modules",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          364
+        ],
+        "ideas": [],
+        "pr": 436
+      },
+      "appCreator": [
+        "In discovery, a document's pull request now clearly waits for your approval even when its checks are green, a late approval is merged by a new thread, and research studies do not wait.",
+        "The coordinator names the next discovery document in one line and starts its thread only when you say yes; an instruction that already names the work counts as that yes.",
+        "Test scripts, plans and questions reach you in the thread that produced them; the coordinator only points to the thread (build-feature, release, migrate-app and new-app said otherwise).",
+        "The architecture handoff is reviewed on the review model instead of starting the strongest model without being asked, and it no longer needs app-studio beside the app."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "No studio-scratch live check (1.0 batch rule): the reworded template, Project instructions and skills were read and linted, not tried in a live Project.",
+        "Whether a build thread in a real app loads build-feature before it starts work: in the routing test no request reached a wrong skill (70 and 73 of 77 right on the first move), but 4 to 7 build or sync requests looked at the bare fixture first.",
+        "No skill was run end to end; the saved coherence-review workflow was not run (the review was done by one thread reading)."
+      ]
+    },
+    {
+      "id": "20261127-365-kdnk2j",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "the app template is about a fifth shorter and the three key skills read as short lines; no rule changed",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          365
+        ],
+        "ideas": [],
+        "pr": 438
+      },
+      "appCreator": [
+        "Nothing changes in how an app is built. After the next sync, two marked parts of an app's CLAUDE.md (the merge rule and the thread reports) get the shorter wording, and the coordinator is asked to re-apply the shorter Project instructions.",
+        "New apps start with a shorter CLAUDE.md (13.1 KB to 10.6 KB). Text outside the marked parts of an existing app's CLAUDE.md is the app's own and is not shortened by a sync."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "No live check in studio-scratch (1.0 batch rule): the removals were confirmed by running each guarded action once against the hooks in a scratch app, not by a thread on the standard thread model.",
+        "The 2K-token target was not reached: the template is about 2.6K tokens (bytes divided by 4, no tokenizer run).",
+        "Routing test: one run, 68 of 77, no request reached a wrong skill; the misses are 'looked at the repo first' or 'answered without a skill', and the one new repeat miss fails the same way on the untrimmed text."
+      ]
+    },
+    {
+      "id": "20261127-366-77exzh",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "a daily canary that checks a fresh thread still loads the harness",
+      "kind": "internal",
+      "refs": {
+        "issues": [
+          366
+        ],
+        "ideas": [],
+        "pr": 431
+      },
+      "appCreator": [],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "internal change, apps never receive it"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "A real scheduled run: the first firing is after this merges (the scheduled task is already set, daily 03:14 UTC). Three green days and the forced-failure issue are not seen yet. The weekly opposite check is built and tested but not scheduled (needs a studio-scratch thread in an environment without the launcher)."
+      ]
+    },
+    {
+      "id": "20261127-367-6yli5w",
+      "date": "2026-11-27",
+      "bump": "patch",
+      "summary": "a stats command that counts items done, releases, merged PRs, bugs, hook blocks and models, and sync prints it",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          367
+        ],
+        "ideas": [],
+        "pr": 432
+      },
+      "appCreator": [
+        "At each harness sync you now see a short summary of what the harness delivered in your app; you can also run it any time with the stats command."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "skipped": [
+          {
+            "id": "sync-and-idempotent",
+            "reason": "checked by hand at the #350 checkpoints"
+          },
+          {
+            "id": "helper-agent-sees-app-profile",
+            "reason": "checked by hand at the #350 checkpoints"
+          },
+          {
+            "id": "loader-follows-checkout",
+            "reason": "checked by hand at the #350 checkpoints"
+          }
+        ],
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "Not run on the three real apps (that is the 'done when' check after phase C); the 'came back after a fix' count only sees bugs that name an already-done item; review and QA rounds per item are not recorded, so only the latest verdict is shown."
+      ]
+    },
+    {
+      "id": "20261128-441-9mwgpf",
+      "date": "2026-11-28",
+      "bump": "patch",
+      "summary": "A new app gets its PRD and backlog files from a script instead of by hand; the skills name the empty-repo and README-only cases and say where Domain rules and Stack notes come from",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          441,
+          400
+        ],
+        "ideas": [],
+        "pr": 442
+      },
+      "appCreator": [
+        "Nothing to do: new apps start with the PRD and backlog files already in place, and the start-building step fills Domain rules and Stack notes from the product foundation and the packs."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "No live run of new-app on a truly empty repo; the empty-repo call (create_or_update_file with branch main) is from the e2e run's finding, not re-run"
+      ]
+    },
+    {
+      "id": "20261128-441-jxz0u6-2",
+      "date": "2026-11-28",
+      "bump": "patch",
+      "summary": "the push and merge gates no longer ask for a review and QA on a new app's bootstrap, its start building commit, or a release that only moves the version",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          441
+        ],
+        "ideas": [],
+        "pr": 445
+      },
+      "appCreator": [
+        "A new app reaches its first feature without three review and QA rounds on files nobody wrote: the bootstrap, \"start building\" and a release that only bumps the version go through; anything written or edited by hand in them is still reviewed. The lockfile npm writes at \"start building\" gets one standard review instead of the deep one, unless code finds a package in it that is not from the npm registry or has no integrity hash."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints"
+        },
+        "skipped": [
+          {
+            "id": "sync-and-idempotent",
+            "reason": "checked by hand at the #350 checkpoints"
+          },
+          {
+            "id": "helper-agent-sees-app-profile",
+            "reason": "checked by hand at the #350 checkpoints"
+          },
+          {
+            "id": "loader-follows-checkout",
+            "reason": "checked by hand at the #350 checkpoints"
+          }
+        ],
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "No live run in a real Project: the gates were replayed on the real commits of the studio-scratch-e2e run (bootstrap, start building, release v0.1.0), the lockfile check on a real npm lockfile of the artifact and web packs (193 entries, none flagged), and in unit tests only; the next idea-to-first-release run at a #350 checkpoint is the live proof.",
+        "The one-line change to new-app's discovery step (install --discovery) was not run through skill-creator test prompts.",
+        "The lockfile check reads where each package comes from and that it has a hash; it does not check the hash against the registry (npm ci does that in CI)."
+      ]
+    },
+    {
+      "id": "20261128-441-qjhaof",
+      "date": "2026-11-28",
+      "bump": "patch",
+      "summary": "new-app now reads the repo's merge settings and main's ruleset from GitHub and leaves the merge to the App Creator until they are right",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          441
+        ],
+        "ideas": [],
+        "pr": 443
+      },
+      "appCreator": [
+        "A new app is reported as set up only after its repo settings (squash only, auto-merge, delete branch, ruleset on main) are confirmed from GitHub, or by behaviour when they can't be read; until then nothing is merged by the thread"
+      ],
+      "appActions": [],
+      "adminActions": [
+        "Apply the one-time repo settings from the new-app report and say when done; the thread then checks them on GitHub"
+      ],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints (1.0 batch rule 3)"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "a full new-app run in a Project with the Admin clicking; the check was run in a private-repo app thread (OK, by Ale) and against studio-scratch-e2e (MISSING); the NOT CONFIRMED fallback was not run for real; legacy branch protection is not read, only rulesets"
+      ]
+    },
+    {
+      "id": "20261128-441-qjhaof-2",
+      "date": "2026-11-28",
+      "bump": "patch",
+      "summary": "new-app now reads the repo's merge settings and main's ruleset from GitHub and leaves the merge to the App Creator until they are right",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          441
+        ],
+        "ideas": [],
+        "pr": 443
+      },
+      "appCreator": [
+        "A new app is reported as set up only after its repo settings (squash only, auto-merge, delete branch, ruleset on main) are confirmed from GitHub, or by behaviour when they can't be read; until then nothing is merged by the thread"
+      ],
+      "appActions": [],
+      "adminActions": [
+        "Apply the one-time repo settings from the new-app report and say when done; the thread then checks them on GitHub"
+      ],
+      "checks": {
+        "branch": {
+          "none": "checked by hand at the #350 checkpoints (1.0 batch rule 3)"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "a full new-app run in a Project with the Admin clicking; the check was run in a private-repo app thread (OK, by Ale) and against studio-scratch-e2e (MISSING); the NOT CONFIRMED fallback was not run for real; legacy branch protection is not read, only rulesets"
+      ]
+    },
+    {
+      "id": "20261129-447-v8xudv",
+      "date": "2026-11-29",
+      "bump": "patch",
+      "summary": "the loader canary rewrites one status issue each run, so a silent pass can be told from a run that never happened",
+      "kind": "internal",
+      "refs": {
+        "issues": [
+          447
+        ],
+        "ideas": [],
+        "pr": 448
+      },
+      "appCreator": [],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": {
+          "none": "internal change, apps never receive it"
+        },
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "A real scheduled run with the heartbeat: the scheduled task's prompt is updated after this merges. Three green days and the forced failure (launcher disabled on a test branch) are the proof and are not done yet."
+      ]
+    }
+  ]
+}
