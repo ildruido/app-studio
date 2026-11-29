@@ -8,7 +8,7 @@ This file is written only by `node scripts/release.mjs render` from `releases/<v
 
 Live check: not needed
 
-- 11 changes:
+- 11 changes (PR #450):
   - one end-to-end scenario for the whole new-app pipeline (#362, PR #440).
   - the first model review: rules name model roles and one table maps them to models, with the strongest model as a third tier used only on request; helper agents read the App profile themselves when it is not in their context (#363, PR #433).
   - the coherence review before 1.0: discovery sign-off, required checks, who tells the App Creator and model wording no longer contradict each other across the template, the core skills and the modules (#364, PR #436).
