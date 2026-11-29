@@ -50,7 +50,7 @@ The order is the default, not a rule. Work goes back when evidence says so:
 
 ## Ways of working
 
-- One thread per document or study. One PR per document, through the app's normal git rules (a `docs/<slug>` branch, never a commit straight to `main`), titled `docs(discovery): <document>`. Where those rules ask for a backlog id in a `Refs:` line, leave the line out: a discovery document has none.
+- One thread per document or study. One PR per document, through the app's normal git rules (a `docs/<slug>` branch, or the session's own branch in a cloud session, never a commit straight to `main`), titled `docs(discovery): <document>`. Where those rules ask for a backlog id in a `Refs:` line, leave the line out: a discovery document has none.
 - Ask the App Creator only product questions, one at a time, each with a recommended answer and one line on why. Decide method and technical details yourself.
 - Every answer that settles a product question is recorded in the same turn with `node .claude/hooks/decisions.mjs add "<title>" --decision ".." --why ".." --by ".." --fetch`. `--by` names who decided: the App Creator, or "Claude (assumption)" for a default you chose for them. Never type an entry or pick an id by hand; study ids come from the research module's script the same way.
 - Every document is short, leads with its conclusions, and keeps **Assumptions** and **Open questions** in their own sections. A claim about users or the market carries its evidence id or the word `(Assumption)`.

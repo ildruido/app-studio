@@ -1,0 +1,32 @@
+{
+  "id": "20261129-451-38e9he",
+  "date": "2026-11-29",
+  "bump": "patch",
+  "summary": "A cloud thread pushes only its own branch; server tests find the local database or say they skip; Deploy stays green when hosting is not set up",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      451
+    ],
+    "ideas": [],
+    "pr": 454
+  },
+  "appCreator": [
+    "Web apps: an app's server tests now find the cloud thread's Postgres by themselves, and print one loud line when there is none. A release no longer ends in a red Deploy run on main when hosting is not set up yet (web and static-site apps). A cloud thread is told, beside the branch rule, to push only its own branch."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "checked by hand at the #350 checkpoints"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "Starter files reach new apps only, not existing ones. The Deploy workflow change was not run on GitHub. The one-branch rule is prose, not a hook guard.",
+    "No test for this fix: starter and workflow files: server tests were run by hand against a local Postgres (84 passed)"
+  ]
+}

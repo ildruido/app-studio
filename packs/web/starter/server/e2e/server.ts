@@ -43,6 +43,8 @@ const config = loadConfig(
     DATABASE_URL: url,
     PORT: String(port),
     COOKIE_SECURE: "0",
+    // One local run of every spec makes more than the 5 sign-ups per address the real server allows.
+    SIGNUP_LIMIT_PER_HOUR: "1000",
     PUBLIC_URL: `http://localhost:${port}`,
     // Browser specs for each sign-in mode: SIGN_IN_MODE=open npx playwright test. Unset, the app's own
     // setting from .github/workflows/ci.yml, else invite. e2e/web/helpers.ts reads it the same way.

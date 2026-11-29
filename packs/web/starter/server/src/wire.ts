@@ -27,6 +27,7 @@ export function buildApp(
     mode: config.signIn,
     secureCookie: config.secureCookie,
     trustProxy: config.trustProxy,
+    signupLimit: config.signupLimit,
   });
   return createApp({
     ...shared,

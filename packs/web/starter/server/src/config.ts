@@ -18,6 +18,8 @@ export interface Config {
   publicUrl: string;
   /** Behind exactly one trusted proxy (TRUST_PROXY=1): read the client address from X-Forwarded-For. */
   trustProxy: boolean;
+  /** New accounts per address per hour with open sign-up (SIGNUP_LIMIT_PER_HOUR, default 5). The browser-test server raises it. */
+  signupLimit: number;
   /** Opt-in test account (TEST_ACCOUNT_PASSWORD); null on every server that doesn't ask. */
   testAccount: { email: string; password: string } | null;
   /** Folder with the built web app (WEB_DIR); null serves the API only. */
@@ -68,6 +70,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, version: string): Config {
     secureCookie,
     publicUrl,
     trustProxy: env.TRUST_PROXY === "1",
+    signupLimit:
+      Number.isInteger(Number(env.SIGNUP_LIMIT_PER_HOUR)) && Number(env.SIGNUP_LIMIT_PER_HOUR) > 0
+        ? Number(env.SIGNUP_LIMIT_PER_HOUR)
+        : 5,
     testAccount,
     webDir: env.WEB_DIR || null,
   };

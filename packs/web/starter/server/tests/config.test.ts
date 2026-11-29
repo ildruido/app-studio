@@ -55,3 +55,20 @@ describe("test account", () => {
     ).toThrow(/TEST_ACCOUNT_EMAIL/);
   });
 });
+
+describe("signupLimit", () => {
+  it("defaults to 5 new accounts per address per hour", () => {
+    expect(loadConfig({ DATABASE_URL: "postgres://x" }, "1").signupLimit).toBe(5);
+  });
+  it("takes SIGNUP_LIMIT_PER_HOUR, and ignores a value that is not a positive whole number", () => {
+    expect(
+      loadConfig({ DATABASE_URL: "postgres://x", SIGNUP_LIMIT_PER_HOUR: "1000" }, "1").signupLimit,
+    ).toBe(1000);
+    expect(
+      loadConfig({ DATABASE_URL: "postgres://x", SIGNUP_LIMIT_PER_HOUR: "abc" }, "1").signupLimit,
+    ).toBe(5);
+    expect(
+      loadConfig({ DATABASE_URL: "postgres://x", SIGNUP_LIMIT_PER_HOUR: "0" }, "1").signupLimit,
+    ).toBe(5);
+  });
+});

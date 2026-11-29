@@ -3,9 +3,10 @@ name: Deploy
 # The live app updates by itself when a release lands on main. A release is a commit that changes
 # "version" in package.json; ordinary merges do nothing (one short job per release, almost no CI minutes).
 # Needs the repository secret RENDER_DEPLOY_HOOK (Render > {{slug}}-preview > Settings > Deploy Hook;
-# setup in docs/PREVIEW.md). Without it the job stops with a message and the app can still be deployed
-# by hand (Manual Deploy > Deploy latest commit). The bootstrap commit that first adds package.json is not
-# a release. Run by hand (Actions > Deploy > Run workflow), it deploys main as it is now.
+# setup in docs/PREVIEW.md). Without it the job ends green with a notice saying what to add (an app with no
+# hosting yet gets no red run on main), and the app can still be deployed by hand (Manual Deploy > Deploy
+# latest commit). The bootstrap commit that first adds package.json is not
+# a release. Run by hand (Actions > Deploy > Run workflow), it deploys main as it is now, and fails red if the hook is missing.
 
 on:
   push:
@@ -50,8 +51,13 @@ jobs:
           HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
         run: |
           if [ -z "$HOOK" ]; then
-            echo "::error::RENDER_DEPLOY_HOOK is not set; see docs/PREVIEW.md, or deploy by hand in Render."
-            exit 1
+            # A release push with no hosting set up is not a failure; a person who ran Deploy by hand expected a deploy.
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Not deployed: RENDER_DEPLOY_HOOK is not set; see docs/PREVIEW.md, or deploy by hand in Render."
+              exit 1
+            fi
+            echo "::notice::Not deployed: add the repository secret RENDER_DEPLOY_HOOK (docs/PREVIEW.md), or deploy by hand in Render."
+            exit 0
           fi
           curl --fail --silent --show-error --max-time 30 -X POST "$HOOK" > /dev/null
           echo "Deploy requested."

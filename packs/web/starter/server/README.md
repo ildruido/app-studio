@@ -6,7 +6,7 @@ Backend for the web app (contract in `docs/API.md`). Node 22, TypeScript, Hono, 
 | ----------------------------------------- | ---------------------------------------------------- |
 | `npm run dev`                             | Run from source (needs the variables below)          |
 | `npm run typecheck`                       | Typecheck                                            |
-| `TEST_DATABASE_URL=postgres://… npm test` | Tests; the database ones are skipped without the URL |
+| `TEST_DATABASE_URL=postgres://… npm test` | Tests; finds the local Postgres from `scripts/cloud-setup.sh`, else the database ones are skipped and a loud notice says so |
 | `docker build -f server/Dockerfile -t {{slug}} .` (from the repo root) | Container image: the server and the web app |
 | `npx tsx e2e/server.ts`                   | Test server for the browser tests (test-only invite route, scripted stand-ins for modules); never in the image |
 
