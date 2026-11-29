@@ -167,7 +167,8 @@ for (const f of FIXTURES)
     assert.deepEqual(lost.filter((p) => !(p in oldLock.files) || p in lock.files), [], "nothing of the app's own is gone");
 
     // The app's own files are untouched; the only others that changed are the starters the pull named.
-    const named = (label) => (new RegExp(`^  ${label}: (.*)$`, "m").exec(sync.stdout)?.[1] ?? "").split(", ").filter(Boolean);
+    // The preview prints every file, the sync cuts a long list short; the lists were already shown equal above, so read the full one.
+    const named = (label) => (new RegExp(`^  ${label}: (.*)$`, "m").exec(preview.stdout)?.[1] ?? "").split(", ").filter(Boolean);
     const touched = [...named("pack starters refreshed"), ...named("pack starters added \\(new in their pack\\)")].sort();
     assert.deepEqual(changedOutsideHarness(start, end), ["CLAUDE.md", ...touched].sort());
     assert.equal(end[".claude/settings.json"], start[".claude/settings.json"], "the app's settings file is its own");
