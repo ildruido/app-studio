@@ -12,7 +12,8 @@ name: Deploy
 # (my-site becomes my-site-2ko.pages.dev), so the workflow asks Cloudflare for the project's address
 # instead of guessing it, and the production run then checks that the live page really is this site.
 # Needs the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (setup in docs/PREVIEW.md).
-# Without them the job says so and stops without failing, so a new app's PRs stay green until it is set up.
+# Without them the job says so and stops without failing (previews and releases alike), so a new app's PRs and
+# releases stay green until it is set up.
 # Optional repository variables: CLOUDFLARE_PROJECT (default: the repo name), SITE_URL (the public address
 # of the live site), CONTENT_REPO (owner/name of a separate content repo), CONTENT_REF (its branch, tag or
 # commit; default main), and the secret CONTENT_REPO_TOKEN (a read-only token for a private content repo).
@@ -157,8 +158,9 @@ jobs:
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
           if [ "$(grep release= "$GITHUB_OUTPUT" | tail -1)" = "release=true" ] && { [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; }; then
-            echo "::error::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set; see docs/PREVIEW.md."
-            exit 1
+            # Hosting is not set up yet: not a failure (a red run on main for an app that has no hosting by choice).
+            echo "::notice::Not deployed: add the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (docs/PREVIEW.md), then run Deploy by hand."
+            echo "release=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Content repo

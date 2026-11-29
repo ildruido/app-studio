@@ -30,6 +30,8 @@ export interface AuthOptions {
   clientIp?: (c: Context) => string;
   /** Behind exactly one trusted proxy: use the address it appended to X-Forwarded-For. */
   trustProxy?: boolean;
+  /** New accounts per address per hour with open sign-up; default 5. */
+  signupLimit?: number;
 }
 
 function fail(c: Context, status: 400 | 401 | 403 | 429, code: string, message: string) {
@@ -58,8 +60,8 @@ export function createAuth(pool: pg.Pool, opts: AuthOptions) {
   // Wrong current passwords on change-password, apart from sign-in so a stolen cookie can't lock
   // the owner out of signing in.
   const byUser = new FailureLimiter(5, 15 * 60_000);
-  // Open sign-up: at most 5 new accounts per address per hour, successful or not.
-  const signupsByIp = new FailureLimiter(5, 60 * 60_000);
+  // Open sign-up: at most 5 (opts.signupLimit) new accounts per address per hour, successful or not.
+  const signupsByIp = new FailureLimiter(opts.signupLimit ?? 5, 60 * 60_000);
   const open = opts.mode === "open";
 
   const setSession = (c: Context, token: string) =>
