@@ -59,6 +59,8 @@ const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies",
 // would make the expected address one that npm fetches from somewhere else.
 const NPM_NAME = /^(@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*$/;
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+// A version, a range of versions or a tag: nothing with a `:` or a `/`, which is how an address, a folder or a git repo is written.
+const RANGE = /^[0-9A-Za-z.*^~<>=|\s+-]*$/;
 // Aliases that real dependency trees carry without the app asking: `@isaacs/cliui` (under glob 10 and others) installs the
 // CommonJS versions of three packages under a `-cjs` name. Each pair is fixed here; any other alias has to be the app's own.
 const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "strip-ansi", "wrap-ansi-cjs": "wrap-ansi" };
@@ -74,8 +76,9 @@ const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "s
  * (the parent's hash covers them), so `inBundle` counts only for an entry with no `resolved`, nested under a parent package that is
  * itself listed, whose place is a plain path and whose `name` and `version` are plainly that package's (npm installs an entry
  * without `resolved` from those two, so a `file:` path, an address or another name there is a source too). A bundled entry that
- * names a source in any of these ways is hand-written and is checked like any other. A lockfile that cannot be read this way is
- * one problem itself.
+ * names a source in any of these ways is hand-written and is checked like any other. Every entry, bundled or not, may ask for its
+ * own dependencies only as versions of registry packages (a range, a tag, or `npm:<name>@<range>`): npm follows an address or a
+ * folder written there as well. A lockfile that cannot be read this way is one problem itself.
  */
 export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
@@ -93,13 +96,25 @@ export function lockfileProblems(text, pkgText = null) {
     const path = key.split(/(?:^|\/)node_modules\//);
     const placed = path[0] === "" && path.length > 1 && path.slice(1).every((part) => NPM_NAME.test(part));
     const knownAlias = (n) => Object.hasOwn(KNOWN_ALIASES, own) && KNOWN_ALIASES[own] === n;
+    // What the entry says its own dependencies are: npm follows these too, and fetches from an address or a folder written there.
+    const specs = [];
+    for (const section of DEP_SECTIONS) {
+      if (e?.[section] === undefined) continue;
+      if (!isObject(e[section])) specs.push(`its ${section} are not a list`);
+      else for (const [dep, spec] of Object.entries(e[section])) if (typeof spec !== "string" || !(RANGE.test(spec) || (spec.startsWith("npm:") && spec.lastIndexOf("@") > 4 && NPM_NAME.test(spec.slice(4, spec.lastIndexOf("@"))) && RANGE.test(spec.slice(spec.lastIndexOf("@") + 1))))) specs.push(`asks for ${dep} from ${String(typeof spec === "string" ? spec : JSON.stringify(spec)).slice(0, 80)}, which is not a version of a registry package`);
+    }
+    if (specs.length) {
+      out.push(`${key}: ${specs.join("; ")}`);
+      continue;
+    }
     // Bundled: npm installs an entry with no `resolved` from its `name` and `version`, so those must say nothing but the key's own package.
-    if (e?.inBundle === true && e.resolved === undefined && e.link !== true && parent && Object.hasOwn(lock.packages, parent) && placed && typeof e.version === "string" && SEMVER.test(e.version) && (e.name === undefined || e.name === own || knownAlias(e.name))) continue;
+    if (e?.inBundle === true && e.resolved === undefined && !e.link && parent && Object.hasOwn(lock.packages, parent) && placed && typeof e.version === "string" && SEMVER.test(e.version) && (e.name === undefined || e.name === own || knownAlias(e.name))) continue;
     const why = [];
     if (!placed && own !== null) why.push("its place is not a plain path of package folders");
     const name = typeof e?.name === "string" ? e.name : e?.name === undefined ? own : null;
     const plain = typeof name === "string" && NPM_NAME.test(name) && typeof e?.version === "string" && SEMVER.test(e.version);
-    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link === true ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : e?.inBundle === true ? "marked as bundled, but its name or version is not plainly the package its place says (npm would install what they name)" : "names no source");
+    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : e?.inBundle === true ? "marked as bundled, but its name or version is not plainly the package its place says (npm would install what they name)" : "names no source");
+    else if (e.link) why.push("a link to a local folder, not the npm registry");
     else if (!plain || e.resolved !== `${REGISTRY}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${e.version}.tgz`) why.push(`comes from ${e.resolved.slice(0, 120)}, which is not the npm registry address of ${plain ? `${name}@${e.version}` : "a plain package name and version"}`);
     else if (name !== own && !knownAlias(name) && !(key === `node_modules/${own}` && asked(own, name))) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
     if (typeof e?.integrity !== "string" || !/^sha(1|256|384|512)-\S+/.test(e.integrity)) why.push("no integrity hash");

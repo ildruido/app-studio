@@ -446,6 +446,29 @@ test("lockfileProblems names every entry that is not from the npm registry addre
   assert.match(inside({ "node_modules/is-number/node_modules/is-even": { name: "left-pad", version: "1.3.0", inBundle: true } })[0], /marked as bundled, but its name or version is not plainly the package/);
   assert.deepEqual(inside({ "node_modules/is-number/node_modules/is-even": { name: "is-even", version: "1.0.0", inBundle: true }, "node_modules/is-number/node_modules/@scope/in": { version: "2.0.0-rc.1", inBundle: true }, "node_modules/is-number/node_modules/string-width-cjs": { name: "string-width", version: "4.2.3", inBundle: true } }), [], "bundled entries as npm writes them, the fixed aliases included");
   assert.deepEqual(names(inside({ "node_modules/../lodash": entry("lodash") })), ["node_modules/../lodash"], "a place that is not a plain path, bundled or not");
+
+  // What an entry asks for as its own dependencies is followed by npm too: an address or a folder there is a source (installed
+  // with npm 10: the entry below is the real is-number, and is-odd came from the other host).
+  const odd = { "node_modules/is-odd": entry("is-odd", "3.0.1") };
+  for (const [why, deps, section = "dependencies"] of [
+    ["an address", { "is-odd": "http://127.0.0.1:47123/is-odd-3.0.1.tgz" }],
+    ["an https address", { "is-odd": "https://evil.example/is-odd-3.0.1.tgz" }, "optionalDependencies"],
+    ["a local file", { "is-odd": "file:../../evil.tgz" }, "peerDependencies"],
+    ["a git repo", { "is-odd": "github:evil/is-odd" }],
+    ["a repo shorthand", { "is-odd": "evil/is-odd" }],
+    ["an alias with an address", { "is-odd": "npm:is-odd@https://evil.example/x.tgz" }],
+    ["an alias to no plain name", { "is-odd": "npm:../evil@1.0.0" }],
+    ["a spec that is not text", { "is-odd": ["^3.0.1"] }],
+    ["a section that is not a list", "file:../../evil.tgz"],
+  ]) {
+    const got = inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), [section]: deps }, ...odd });
+    assert.deepEqual(names(got), ["node_modules/is-number"], why);
+  }
+  assert.match(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { "is-odd": "file:../../evil.tgz" } }, ...odd })[0], /asks for is-odd from file:\.\.\/\.\.\/evil\.tgz, which is not a version of a registry package/);
+  assert.deepEqual(names(inside({ "node_modules/is-number/node_modules/is-even": { version: "1.0.0", inBundle: true, dependencies: { "is-odd": "https://evil.example/x.tgz" } } })), ["node_modules/is-number/node_modules/is-even"], "a bundled entry's dependencies are read as well");
+  assert.deepEqual(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { a: "^1.0.0", b: ">=1.2.3 <2 || 3.x", c: "*", d: "", e: "latest", f: "npm:string-width@^4.2.0", g: "npm:@scope/pkg@1.0.0-rc.1", h: "~1.2.3-beta.1+build" }, peerDependencies: { i: "1 - 2" }, peerDependenciesMeta: { i: { optional: true } }, bin: { x: "cli.js" }, engines: { node: ">=18" } } }), [], "ranges, tags and aliases as npm writes them");
+  // A link is a link whatever else the entry says.
+  assert.deepEqual(names(inside({ "node_modules/linked": { ...entry("linked"), link: true }, "node_modules/is-number/node_modules/one": { version: "1.0.0", inBundle: true, link: 1 } })), ["node_modules/linked", "node_modules/is-number/node_modules/one"]);
 });
 
 test("the lockfiles npm writes for the packs' own apps raise no alarm", () => {
