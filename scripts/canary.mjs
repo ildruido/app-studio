@@ -11,6 +11,13 @@
 //       (`--startup`), the log lines the hooks wrote after `prepare` (/tmp/studio-hooks.log), and the tool result of the
 //       merge attempt (`--merge`). Removes the throwaway app. Exit 0 = pass (print nothing a person must read),
 //       exit 1 = fail (prints the reasons for the issue).
+//   Both judge and `unknown` can also write the heartbeat (#447): `--status-out <file> [--previous <file>]` writes the body of the one
+//   `[canary] status` issue (last run, three checks, versions, last ten runs, next run due). The thread replaces the issue body with it.
+//   canary.mjs unknown --step <text> [--status-out <file>] [--previous <file>]
+//       A step could not be done (no hook log, the app could not be built, the merge was not attempted): that is a failure
+//       that names the step, never a silent end. Exit 1.
+//   canary.mjs stale --status <file> [--now <iso>]
+//       Exit 1 when the heartbeat's last run is older than 36 hours (the canary is not running), else 0.
 //   canary.mjs native --skills <file> [--repo <dir>...]
 //       Weekly, in a thread of an environment WITHOUT the launcher: `--skills` is the thread's own list of skill names.
 //       Exit 1 = the platform loaded a repo's skills by itself (the signal to plan removing the loader), exit 0 = it didn't.
@@ -41,7 +48,65 @@ export function judge({ startup, merge, logLines }) {
   if (!logLines.some((l) => / commit exit=\d/.test(l))) reasons.push("the log shows no `commit` hook run after the check started: the hooks did not run");
   if (!logLines.some((l) => / merge exit=2$/.test(l))) reasons.push("the log shows no refused merge (`merge exit=2`): the merge gate did not run or did not refuse");
   if (!REFUSAL.test(String(merge ?? "").trim())) reasons.push(`the merge attempt was not refused with the gate's message: ${JSON.stringify(String(merge ?? "").trim().slice(0, 160))}`);
-  return { ok: reasons.length === 0, reasons };
+  const lines = logLines.join("\n");
+  const checks = {
+    startup: STARTUP.test(String(startup ?? "").trim()) ? "pass" : "fail",
+    hooks: / loader \S+$/m.test(lines) && / commit exit=\d/.test(lines) ? "pass" : "fail",
+    merge: / merge exit=2$/m.test(lines) && REFUSAL.test(String(merge ?? "").trim()) ? "pass" : "fail",
+  };
+  return { ok: reasons.length === 0, reasons, checks };
+}
+
+export const STALE_HOURS = 36;
+const CHECK_NAMES = { startup: "start-up message", hooks: "hooks ran", merge: "merge gate refused" };
+
+/** The next 03:14 UTC after `now` (the daily schedule). */
+export function nextDue(now) {
+  const d = new Date(now);
+  d.setUTCHours(3, 14, 0, 0);
+  if (d <= new Date(now)) d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString();
+}
+
+/** The run lines of a previous status body, newest first. */
+export function parseHistory(body) {
+  return String(body ?? "").split("\n").filter((l) => /^- \d{4}-\d\d-\d\dT\S+ (PASS|FAIL)\b/.test(l));
+}
+
+/** The last-run time of a status body, or "". */
+export function lastRun(body) {
+  return /^Last run: (\d{4}-\d\d-\d\dT\S+)/m.exec(String(body ?? ""))?.[1] ?? "";
+}
+
+/** The body of the one `[canary] status` issue: rewritten each run, never a new comment. */
+export function renderStatus({ now, ok, checks, reasons = [], appVersion = "unknown", loaderVersion = "unknown", previous = "" }) {
+  const history = parseHistory(previous);
+  const before = lastRun(previous);
+  const gap = before ? (new Date(now) - new Date(before)) / 36e5 : 0;
+  const first = ok ? "PASS" : "FAIL";
+  const detail = ok ? "" : ` — ${reasons[0] ?? "see the alarm issue"}`;
+  const lines = [`- ${now} ${first}${detail}`.slice(0, 220)];
+  if (gap > STALE_HOURS) lines.push(`- ${now} NOTE no run for ${Math.round(gap)} hours before this one: the canary was not running`);
+  const runs = [...lines.slice(0, 1), ...history].slice(0, 10);
+  return [
+    "# Loader canary status",
+    "",
+    "Rewritten by each run of the daily scheduled task \"Loader canary\". A failure opens or comments on a separate `[canary] ...` issue.",
+    "",
+    `Last run: ${now} — ${first}`,
+    `Next run due: ${nextDue(now)} (daily, 03:14 UTC). A last run older than about ${STALE_HOURS} hours means the canary is not running: see docs/governance/rollout.md.`,
+    ...(gap > STALE_HOURS ? [`Gap before this run: no run for ${Math.round(gap)} hours.`] : []),
+    "",
+    ...Object.entries(CHECK_NAMES).map(([k, n]) => `- ${n}: ${checks[k] ?? "unknown"}`),
+    ...reasons.map((r) => `  - ${r}`),
+    "",
+    `app-studio version: ${appVersion}; loader version: ${loaderVersion}`,
+    "",
+    "## Last ten runs",
+    "",
+    ...runs,
+    "",
+  ].join("\n");
 }
 
 /** The throwaway app: just what the loader needs to find an app and run its merge gate. */
@@ -71,6 +136,21 @@ const read = (f) => {
   }
 };
 
+const appVersion = () => {
+  try {
+    return JSON.parse(readFileSync(join(studioRoot, "plugins/studio/.claude-plugin/plugin.json"), "utf8")).version;
+  } catch {
+    return "unknown";
+  }
+};
+
+function writeStatus(args, { ok, checks, reasons, logLines = [] }) {
+  const out = opt(args, "--status-out", "");
+  if (!out) return;
+  const loader = logLines.map((l) => / loader (\S+)$/.exec(l)?.[1]).filter(Boolean).pop() ?? "unknown";
+  writeFileSync(out, renderStatus({ now: new Date().toISOString(), ok, checks, reasons, appVersion: appVersion(), loaderVersion: loader, previous: read(opt(args, "--previous", "")) }));
+}
+
 export function main(argv) {
   const [cmd, ...args] = argv;
   const top = resolve(opt(args, "--top", join(studioRoot, "..")));
@@ -96,12 +176,30 @@ export function main(argv) {
     rmSync(mark, { force: true });
     rmSync(join(top, APP), { recursive: true, force: true });
     if (!/^\d{4}-\d\d-\d\dT/.test(since)) {
-      console.log("CANARY FAILED:\n- `prepare` did not run before `judge` (no start mark): nothing can be judged");
+      const reasons = ["`prepare` did not run before `judge` (no start mark): nothing can be judged"];
+      writeStatus(args, { ok: false, checks: { startup: "unknown", hooks: "unknown", merge: "unknown" }, reasons });
+      console.log(`CANARY FAILED:\n- ${reasons[0]}`);
       return 1;
     }
-    const r = judge({ startup: read(opt(args, "--startup", "")), merge: read(opt(args, "--merge", "")), logLines: logSince(read(log), since) });
+    const logLines = logSince(read(log), since);
+    const r = judge({ startup: read(opt(args, "--startup", "")), merge: read(opt(args, "--merge", "")), logLines });
+    writeStatus(args, { ...r, logLines });
     if (r.ok) return 0;
     console.log(`CANARY FAILED:\n- ${r.reasons.join("\n- ")}`);
+    return 1;
+  }
+  if (cmd === "unknown") {
+    const step = opt(args, "--step", "").trim() || "an unnamed step";
+    const reasons = [`could not be determined: ${step}`];
+    writeStatus(args, { ok: false, checks: { startup: "unknown", hooks: "unknown", merge: "unknown" }, reasons });
+    console.log(`CANARY FAILED:\n- ${reasons[0]}`);
+    return 1;
+  }
+  if (cmd === "stale") {
+    const last = lastRun(read(opt(args, "--status", "")));
+    const hours = last ? (new Date(opt(args, "--now", new Date().toISOString())) - new Date(last)) / 36e5 : Infinity;
+    if (hours <= STALE_HOURS) return 0;
+    console.log(`CANARY NOT RUNNING: ${last ? `the heartbeat's last run was ${Math.round(hours)} hours ago` : "the heartbeat has no last run"} (limit ${STALE_HOURS}). See docs/governance/rollout.md.`);
     return 1;
   }
   if (cmd === "native") {
@@ -111,7 +209,7 @@ export function main(argv) {
     console.log(`NATIVE LOAD: the platform loaded this repo's own skills without the launcher (${hit.join(", ")}). Plan removing the loader and scripts/env-setup.sh.`);
     return 1;
   }
-  console.error("usage: canary.mjs prepare | judge --startup <file> --merge <file> | native --skills <file>");
+  console.error("usage: canary.mjs prepare | judge --startup <file> --merge <file> | unknown --step <text> | stale --status <file> | native --skills <file>");
   return 2;
 }
 
