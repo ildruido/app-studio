@@ -3,6 +3,7 @@
 // Postgres that scripts/cloud-setup.sh starts, and if there is none it says so in one clear line.
 import pg from "pg";
 
+// Keep in step with scripts/cloud-setup.sh.
 const LOCAL = "postgres://postgres:test@localhost:5432/postgres";
 
 export default async function setup() {
