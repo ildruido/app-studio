@@ -158,7 +158,12 @@ jobs:
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
           if [ "$(grep release= "$GITHUB_OUTPUT" | tail -1)" = "release=true" ] && { [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; }; then
-            # Hosting is not set up yet: not a failure (a red run on main for an app that has no hosting by choice).
+            # Hosting is not set up yet: not a failure for a release push (a red run on main for an app that has no hosting by choice),
+            # but a failure when someone ran Deploy by hand and expected a deploy.
+            if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Not deployed: CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set; see docs/PREVIEW.md."
+              exit 1
+            fi
             echo "::notice::Not deployed: add the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (docs/PREVIEW.md), then run Deploy by hand."
             echo "release=false" >> "$GITHUB_OUTPUT"
           fi
