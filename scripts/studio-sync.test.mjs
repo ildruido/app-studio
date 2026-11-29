@@ -347,7 +347,7 @@ test("pack remove drops a pack's managed files and lock entries, and keeps the a
   install(app, studio);
   addPacks(app, studio, ["web"], { slug: "a", title: "A" });
   const r = removePacks(app, studio, ["web"]);
-  assert.deepEqual(r.deleted, [".claude/packs/web/QA.md"]);
+  assert.deepEqual(r.deleted, [".claude/packs/web/QA.md", ".claude/packs/web/pack.json"]);
   assert.deepEqual(r.startersKept, [".github/workflows/ci.yml"]);
   assert.ok(!existsSync(join(app, ".claude/packs/web/QA.md")));
   assert.ok(existsSync(join(app, ".github/workflows/ci.yml")));
