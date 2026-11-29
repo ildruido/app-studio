@@ -2,7 +2,7 @@
   "id": "20261129-451-38e9he",
   "date": "2026-11-29",
   "bump": "patch",
-  "summary": "A cloud thread pushes only its own branch; server tests find the local database or say they skip; Deploy stays green when hosting is not set up",
+  "summary": "A cloud thread pushes only its own branch; server tests find the local database or say they skip; a release push stays green when hosting is not set up (a manual Deploy run fails red)",
   "kind": "app-facing",
   "refs": {
     "issues": [
@@ -12,7 +12,7 @@
     "pr": 454
   },
   "appCreator": [
-    "Web apps: an app's server tests now find the cloud thread's Postgres by themselves, and print one loud line when there is none. A release no longer ends in a red Deploy run on main when hosting is not set up yet (web and static-site apps). A cloud thread is told, beside the branch rule, to push only its own branch."
+    "Web apps: an app's server tests now find the cloud thread's Postgres by themselves, and print one loud line when there is none. A release push no longer ends in a red Deploy run on main when hosting is not set up yet (web and static-site apps); a manual "Run workflow" without hosting still fails red, with a clear message. A cloud thread is told, beside the branch rule, to push only its own branch."
   ],
   "appActions": [],
   "adminActions": [],
