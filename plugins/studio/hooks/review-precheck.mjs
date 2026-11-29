@@ -55,23 +55,32 @@ const readJson = (text) => { try { return JSON.parse(text ?? ""); } catch { retu
 
 const REGISTRY = "https://registry.npmjs.org/";
 const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+// What npm takes for a package name and a version. Checked before an address is built from them: a `/..` or a `#` in either
+// would make the expected address one that npm fetches from somewhere else.
+const NPM_NAME = /^(@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*$/;
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+// Aliases that real dependency trees carry without the app asking: `@isaacs/cliui` (under glob 10 and others) installs the
+// CommonJS versions of three packages under a `-cjs` name. Each pair is fixed here; any other alias has to be the app's own.
+const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "strip-ansi", "wrap-ansi-cjs": "wrap-ansi" };
 /**
  * What code can say about a lockfile: the package entries that are not what their name says, as "<entry>: <why>" lines. An entry
- * must install from the npm registry address of its own name and version (`<registry>/<name>/-/<name>-<version>.tgz`: a trusted
- * name pointing at another package's tarball is named) and carry an integrity hash. An entry that installs another package under
- * its name (an alias, `name` in the entry) passes only when the app's own package asks for exactly that alias (`npm:<name>@...`
- * in the root entry, which npm holds to `package.json`); an alias only another entry asks for cannot be told from a forged one.
+ * must have a plain npm name and version, install from the npm registry address of exactly that name and version
+ * (`<registry>/<name>/-/<name>-<version>.tgz`: a trusted name pointing at another package's tarball is named) and carry an
+ * integrity hash. An entry that installs another package under its name (an alias, `name` in the entry) passes only at the top
+ * level and only when the app's own `package.json` (`pkgText`, the file beside the lockfile) asks for exactly that alias
+ * (`npm:<name>@...`), or it is one of the few `KNOWN_ALIASES`. What the lockfile says about itself (its root entry, another
+ * entry's `dependencies`) proves nothing: those lines are written by hand as easily as the entry.
  * The root package is not an entry, and neither is a package bundled inside another's tarball: npm records no source for those
  * (the parent's hash covers them), so `inBundle` counts only for an entry with no `resolved`, nested under a parent package that is
  * itself listed. A bundled entry that names a source is hand-written and is checked like any other. A lockfile that cannot be
  * read this way is one problem itself.
  */
-export function lockfileProblems(text) {
+export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
   if (!lock || typeof lock !== "object") return ["not valid JSON"];
   if (!lock.packages || typeof lock.packages !== "object") return ["no `packages` list (an old lockfile format): its entries cannot be checked"];
-  const root = lock.packages[""];
-  const asked = (alias, name) => DEP_SECTIONS.some((s) => typeof root?.[s]?.[alias] === "string" && root[s][alias].startsWith(`npm:${name}@`));
+  const pkg = readJson(pkgText);
+  const asked = (alias, name) => DEP_SECTIONS.some((s) => isObject(pkg?.[s]) && Object.hasOwn(pkg[s], alias) && typeof pkg[s][alias] === "string" && pkg[s][alias].startsWith(`npm:${name}@`));
   const out = [];
   for (const [key, e] of Object.entries(lock.packages)) {
     if (key === "") continue;
@@ -81,9 +90,10 @@ export function lockfileProblems(text) {
     const at = key.lastIndexOf("node_modules/");
     const own = at === -1 ? null : key.slice(at + "node_modules/".length);
     const name = typeof e?.name === "string" ? e.name : own;
+    const plain = typeof name === "string" && NPM_NAME.test(name) && typeof e?.version === "string" && SEMVER.test(e.version);
     if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link === true ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : "names no source");
-    else if (!name || typeof e.version !== "string" || e.resolved !== `${REGISTRY}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${e.version}.tgz`) why.push(`comes from ${e.resolved.slice(0, 120)}, which is not the npm registry address of ${name ?? "its own name"}@${typeof e.version === "string" ? e.version : "its version"}`);
-    else if (own !== null && name !== own && !asked(own, name)) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
+    else if (!plain || e.resolved !== `${REGISTRY}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${e.version}.tgz`) why.push(`comes from ${e.resolved.slice(0, 120)}, which is not the npm registry address of ${plain ? `${name}@${e.version}` : "a plain package name and version"}`);
+    else if (name !== own && !(Object.hasOwn(KNOWN_ALIASES, own) && KNOWN_ALIASES[own] === name) && !(key === `node_modules/${own}` && asked(own, name))) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
     if (typeof e?.integrity !== "string" || !/^sha(1|256|384|512)-\S+/.test(e.integrity)) why.push("no integrity hash");
     if (why.length) out.push(`${key}: ${why.join("; ")}`);
   }
@@ -103,7 +113,7 @@ export function lockfileCheck(root, from, names) {
   for (const p of names.filter(isLockfile)) {
     const text = git(["show", `HEAD:${p}`], root);
     if (text === null) continue;
-    const found = lockfileProblems(text);
+    const found = lockfileProblems(text, git(["show", `HEAD:${p.replace(/[^/]+$/, PKG)}`], root)); // aliases are read from the package.json beside it
     for (const x of found) problems.push(`${p}: ${x}`);
     if (!found.length && git(["show", `${from}:${p}`], root) === null) clean.add(p);
   }

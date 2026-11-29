@@ -385,22 +385,41 @@ test("lockfileProblems names every entry that is not from the npm registry addre
   const other = lockfileProblems(withEntries({ "node_modules/is-number": { ...entry("evil-pkg"), version: "7.0.0" }, "node_modules/@scope/pkg": entry("@other/pkg"), "node_modules/old": { ...entry("old", "1.0.0"), version: "2.0.0" }, "node_modules/versionless": { resolved: entry("versionless").resolved, integrity: "sha512-abc" } }));
   assert.deepEqual(names(other), ["node_modules/is-number", "node_modules/@scope/pkg", "node_modules/old", "node_modules/versionless"]);
   assert.match(other[0], /evil-pkg-1\.0\.0\.tgz, which is not the npm registry address of is-number@7\.0\.0/);
-  // The same through an alias (`name` in the entry): fine when the app's own package asks for it, named when it does not, also
-  // when only another entry of the lockfile asks for it (that line can be written by hand as easily as the entry).
+  // A name or a version that is not a plain one: npm follows `/..` in the address, so the expected address would be another package's.
+  const tricks = lockfileProblems(withEntries({
+    "node_modules/lodash": { version: "1.0.0/../../../is-number/-/is-number-7.0.0", resolved: "https://registry.npmjs.org/lodash/-/lodash-1.0.0/../../../is-number/-/is-number-7.0.0.tgz", integrity: "sha512-abc" },
+    "node_modules/dotty": { name: "x/../evil-pkg", version: "1.0.0", resolved: "https://registry.npmjs.org/x/../evil-pkg/-/evil-pkg-1.0.0.tgz", integrity: "sha512-abc" },
+    "node_modules/hash": { version: "1.0.0#x", resolved: "https://registry.npmjs.org/hash/-/hash-1.0.0#x.tgz", integrity: "sha512-abc" },
+    "node_modules/query": { version: "1.0.0?x", resolved: "https://registry.npmjs.org/query/-/query-1.0.0?x.tgz", integrity: "sha512-abc" },
+    "node_modules/pct": { name: "%2e%2e", version: "1.0.0", resolved: "https://registry.npmjs.org/%2e%2e/-/%2e%2e-1.0.0.tgz", integrity: "sha512-abc" },
+  }));
+  assert.deepEqual(names(tricks), ["node_modules/lodash", "node_modules/dotty", "node_modules/hash", "node_modules/query", "node_modules/pct"]);
+  assert.match(tricks[0], /not the npm registry address of a plain package name and version/);
+  assert.deepEqual(lockfileProblems(withEntries({ "node_modules/JSONStream": entry("JSONStream", "1.3.5"), "node_modules/meta": entry("meta", "1.0.0-rc.1+build.5") })), [], "old names with capitals, pre-release and build versions");
+
+  // The same through an alias (`name` in the entry): fine when the app's own package.json asks for it, named when it does not.
+  // What the lockfile says about itself counts for nothing: neither its root entry nor another entry asking for the alias.
   const alias = { "node_modules/is-number": { ...entry("evil-pkg"), name: "evil-pkg" } };
-  assert.deepEqual(lockfileProblems(withEntries(alias, { dependencies: { "is-number": "npm:evil-pkg@^1.0.0" } })), [], "an alias the app's package.json asks for");
-  assert.deepEqual(lockfileProblems(withEntries(alias, { devDependencies: { "is-number": "npm:evil-pkg@1.0.0" } })), []);
-  for (const [why, more, root] of [
-    ["nothing asks for it", {}, {}],
-    ["the app asks for the real package", {}, { dependencies: { "is-number": "^7.0.0" } }],
-    ["the app asks for another alias", {}, { dependencies: { "is-number": "npm:evil-pkg-2@^1.0.0" } }],
-    ["only another entry asks for it", { "node_modules/parent": { ...entry("parent"), dependencies: { "is-number": "npm:evil-pkg@^1.0.0" } } }, {}],
+  const pkgAsks = (deps, section = "dependencies") => JSON.stringify({ name: "a", version: "1.0.0", [section]: deps });
+  assert.deepEqual(lockfileProblems(withEntries(alias), pkgAsks({ "is-number": "npm:evil-pkg@^1.0.0" })), [], "an alias the app's package.json asks for");
+  assert.deepEqual(lockfileProblems(withEntries(alias), pkgAsks({ "is-number": "npm:evil-pkg@1.0.0" }, "devDependencies")), []);
+  for (const [why, more, root, pkgText] of [
+    ["nothing asks for it", {}, {}, pkgAsks({})],
+    ["no package.json beside the lockfile", {}, {}, null],
+    ["package.json asks for the real package", {}, {}, pkgAsks({ "is-number": "^7.0.0" })],
+    ["package.json asks for another alias", {}, {}, pkgAsks({ "is-number": "npm:evil-pkg-2@^1.0.0" })],
+    ["only the lockfile's own root entry asks for it", {}, { dependencies: { "is-number": "npm:evil-pkg@^1.0.0" } }, pkgAsks({ "is-number": "*" })],
+    ["only another entry asks for it", { "node_modules/parent": { ...entry("parent"), dependencies: { "is-number": "npm:evil-pkg@^1.0.0" } } }, {}, pkgAsks({})],
   ]) {
-    const found = lockfileProblems(withEntries({ ...alias, ...more }, root));
+    const found = lockfileProblems(withEntries({ ...alias, ...more }, root), pkgText);
     assert.deepEqual(names(found), ["node_modules/is-number"], why);
     assert.match(found[0], /installs the package evil-pkg under the name is-number/, why);
   }
-  assert.deepEqual(names(lockfileProblems(withEntries({ "node_modules/is-number": { ...entry("evil-pkg"), name: "other" } }, { dependencies: { "is-number": "npm:other@1" } }))), ["node_modules/is-number"], "an alias whose address is a third package");
+  assert.deepEqual(names(lockfileProblems(withEntries({ "node_modules/is-number": { ...entry("evil-pkg"), name: "other" } }), pkgAsks({ "is-number": "npm:other@1" }))), ["node_modules/is-number"], "an alias whose address is a third package");
+  assert.deepEqual(names(lockfileProblems(withEntries({ "node_modules/parent": entry("parent"), "node_modules/parent/node_modules/is-number": alias["node_modules/is-number"] }), pkgAsks({ "is-number": "npm:evil-pkg@^1.0.0" }))), ["node_modules/parent/node_modules/is-number"], "the app's alias is a top-level entry, not one nested under another package");
+  // The three aliases real trees carry (under @isaacs/cliui): each fixed pair passes, the same name for another package does not.
+  assert.deepEqual(lockfileProblems(withEntries({ "node_modules/string-width-cjs": { ...entry("string-width", "4.2.3"), name: "string-width" } })), []);
+  assert.deepEqual(names(lockfileProblems(withEntries({ "node_modules/string-width-cjs": { ...entry("evil-pkg"), name: "evil-pkg" }, "node_modules/constructor": { ...entry("evil-pkg"), name: "evil-pkg" } }))), ["node_modules/string-width-cjs", "node_modules/constructor"]);
 
   // #446 shape 2: inBundle counts only with no source of its own, under a parent that is listed. npm writes no `resolved` for a
   // bundled package, so one that names a source is hand-written and is checked like any other entry.
@@ -414,6 +433,10 @@ test("lockfileProblems names every entry that is not from the npm registry addre
 test("the lockfiles npm writes for the packs' own apps raise no alarm", () => {
   // Real npm output, kept in the repo: the lockfile the static-site pack ships as a starter file.
   assert.deepEqual(lockfileProblems(read(repo, "packs/static-site/starter/package-lock.json")), []);
+  // And one for glob 10, whose tree carries aliases the app never asked for (string-width-cjs, strip-ansi-cjs, wrap-ansi-cjs).
+  const glob = read(repo, "scripts/fixtures/lockfiles/glob-10.package-lock.json");
+  assert.equal(Object.entries(JSON.parse(glob).packages).filter(([key, e]) => key && e.name).length, 3, "the fixture holds the three aliases");
+  assert.deepEqual(lockfileProblems(glob, JSON.stringify({ name: "glob-app", version: "1.0.0", dependencies: { glob: "^10.4.5" } })), []);
 });
 
 test("no ordinary command records a file the thread edited (#425): after pull, ack, install and pack add the edits are still reviewed", () => {
