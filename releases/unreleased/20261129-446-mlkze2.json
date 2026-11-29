@@ -46,6 +46,7 @@
     "An alias the app's own package.json asks for is trusted as written there; package.json itself is under review unless a pack ships that entry. A tree with an alias other than the three fixed pairs asks for the deep review each time its lockfile changes.",
     "A lockfile for a mirror registry (.npmrc) is still flagged entry by entry, and a changed .npmrc asks for no deep review (after 1.0).",
     "Real lockfiles checked for false alarms: web, artifact, web+artifact, static-site, web+ai-web+user+roadmap, the web server's own, a glob 10 tree, npm 10 itself (195 bundled entries), vite+vitest+typescript, eslint+playwright+jest, webpack+babel+sharp+esbuild (none raised). Other dependency trees were not generated.",
+    "A lockfile entry's bin list is not checked: a hand-written one can link a command name (such as node) to a file of that same registry package, never to other code.",
     "Whether the integrity hash belongs to the tarball: code cannot check that without the registry (it is what npm itself checks at install)."
   ]
 }
