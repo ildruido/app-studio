@@ -85,9 +85,7 @@ export function renderStatus({ now, ok, checks, reasons = [], appVersion = "unkn
   const gap = before ? (new Date(now) - new Date(before)) / 36e5 : 0;
   const first = ok ? "PASS" : "FAIL";
   const detail = ok ? "" : ` — ${reasons[0] ?? "see the alarm issue"}`;
-  const lines = [`- ${now} ${first}${detail}`.slice(0, 220)];
-  if (gap > STALE_HOURS) lines.push(`- ${now} NOTE no run for ${Math.round(gap)} hours before this one: the canary was not running`);
-  const runs = [...lines.slice(0, 1), ...history].slice(0, 10);
+  const runs = [`- ${now} ${first}${detail}`.replace(/\s+/g, " ").slice(0, 220), ...history].slice(0, 10);
   return [
     "# Loader canary status",
     "",
@@ -189,7 +187,7 @@ export function main(argv) {
     return 1;
   }
   if (cmd === "unknown") {
-    const step = opt(args, "--step", "").trim() || "an unnamed step";
+    const step = opt(args, "--step", "").replace(/\s+/g, " ").trim() || "an unnamed step";
     const reasons = [`could not be determined: ${step}`];
     writeStatus(args, { ok: false, checks: { startup: "unknown", hooks: "unknown", merge: "unknown" }, reasons });
     console.log(`CANARY FAILED:\n- ${reasons[0]}`);

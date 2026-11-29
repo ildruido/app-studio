@@ -110,3 +110,13 @@ test("unknown is a failure that names the step, and stale detects a dead canary"
   assert.match(dead.stdout, /CANARY NOT RUNNING/);
   assert.equal(run(["stale", "--status", join(dir, "none")]).status, 1);
 });
+
+test("judge writes the heartbeat through the command line, also when prepare never ran", () => {
+  const dir = mkdtempSync(join(tmpdir(), "canary-hb2-"));
+  const out = join(dir, "status.md");
+  writeFileSync(join(dir, "s"), STARTUP);
+  writeFileSync(join(dir, "m"), REFUSAL);
+  const r = spawnSync(process.execPath, [join(root, "scripts/canary.mjs"), "judge", "--top", dir, "--mark", join(dir, "gone"), "--startup", join(dir, "s"), "--merge", join(dir, "m"), "--status-out", out], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.match(readFileSync(out, "utf8"), /Last run: .* — FAIL/);
+});
