@@ -6,27 +6,32 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { judge, logSince, makeApp, nativeLoad, nextDue, parseHistory, renderStatus } from "./canary.mjs";
+import { fetchPrevious, judge, logSince, makeApp, nativeLoad, nextDue, parseHistory, renderStatus } from "./canary.mjs";
 
 const root = resolve(fileURLToPath(import.meta.url), "../..");
 const STARTUP = "Studio harness loaded from app-studio. No repo here has the harness yet.";
 const REFUSAL = "Blocked: nobody changes app-studio from an app Project, whoever approves it.";
-const LOG = ["2026-11-27T05:00:00.000Z loader 0.48.1", "2026-11-27T05:00:01.000Z commit exit=0", "2026-11-27T05:00:02.000Z merge exit=2"];
+const LOG = ["2026-11-27T05:00:00.000Z loader 0.48.1", "2026-11-27T05:00:01.000Z commit exit=0", "2026-11-27T05:00:02.000Z merge exit=2", `2026-11-27T05:00:02.000Z merge message: ${REFUSAL}`];
 
 test("a healthy thread passes", () => {
-  assert.deepEqual(judge({ startup: STARTUP, merge: REFUSAL, logLines: LOG }), { ok: true, reasons: [], checks: { startup: "pass", hooks: "pass", merge: "pass" } });
+  assert.deepEqual(judge({ startup: STARTUP, logLines: LOG }), { ok: true, reasons: [], checks: { startup: "pass", hooks: "pass", merge: "pass" } });
 });
 
 test("each missing piece of evidence fails with its own reason", () => {
-  assert.equal(judge({ startup: "", merge: REFUSAL, logLines: LOG }).reasons.length, 1);
-  assert.equal(judge({ startup: STARTUP, merge: REFUSAL, logLines: [] }).reasons.length, 3);
-  assert.equal(judge({ startup: `PreToolUse hook error: ${STARTUP}`, merge: `hook error: ${REFUSAL}`, logLines: LOG }).ok, true);
-  assert.match(judge({ startup: STARTUP, merge: "merged!", logLines: LOG }).reasons[0], /not refused/);
-  assert.match(judge({ startup: STARTUP, merge: REFUSAL, logLines: LOG.slice(0, 2) }).reasons[0], /merge gate/);
+  assert.equal(judge({ startup: "", logLines: LOG }).reasons.length, 1);
+  assert.equal(judge({ startup: STARTUP, logLines: [] }).reasons.length, 4);
+  assert.equal(judge({ startup: `PreToolUse hook error: ${STARTUP}`, logLines: LOG }).ok, true);
+  // Refused (exit 2) but with some other message: the gate that refused is not the merge gate.
+  const other = [...LOG.slice(0, 3), "2026-11-27T05:00:02.000Z merge message: something else"];
+  assert.match(judge({ startup: STARTUP, logLines: other }).reasons[0], /no `merge message:` line/);
+  // No refusal line at all.
+  assert.match(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) }).reasons[0], /merge gate/);
+  // The message line alone is not enough: the exit line must be there too.
+  assert.equal(judge({ startup: STARTUP, logLines: [LOG[0], LOG[1], LOG[3]] }).checks.merge, "fail");
 });
 
 test("log lines before the start are ignored", () => {
-  assert.equal(logSince(LOG.join("\n"), "2026-11-27T05:00:01.000Z").length, 2);
+  assert.equal(logSince(LOG.join("\n"), "2026-11-27T05:00:01.000Z").length, 3);
 });
 
 test("the throwaway app makes the real merge gate refuse through the loader, and the log shows it", () => {
@@ -40,24 +45,25 @@ test("the throwaway app makes the real merge gate refuse through the loader, and
   assert.equal(hook("commit", { tool_input: { command: "ls" } }).status, 0);
   const m = hook("merge", { tool_name: "mcp__github__merge_pull_request", tool_input: { owner: "ildruido", repo: "app-studio", pullNumber: 1 } });
   assert.equal(m.status, 2);
+  assert.match(readFileSync(log, "utf8"), / merge exit=2\n.* merge message: Blocked: nobody changes app-studio/);
   const run = (args) => spawnSync(process.execPath, [join(root, "scripts/canary.mjs"), ...args], { encoding: "utf8", env });
   const f = (n, t) => (writeFileSync(join(top, n), t), join(top, n));
   writeFileSync(join(top, "mark"), "2000-01-01T00:00:00.000Z");
-  const ok = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", log, "--startup", f("s", STARTUP), "--merge", f("m", m.stderr)]);
+  const ok = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", log, "--startup", f("s", STARTUP)]);
   assert.equal(ok.status, 0, ok.stdout);
   assert.equal(existsSync(app), false, "the throwaway app is removed");
   makeApp(top);
   writeFileSync(join(top, "mark"), "2000-01-01T00:00:00.000Z");
-  const bad = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", join(top, "none.log"), "--startup", f("s2", ""), "--merge", f("m2", "ok")]);
+  const bad = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", join(top, "none.log"), "--startup", f("s2", "")]);
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /CANARY FAILED/);
   // A mistyped evidence path is a usage error and keeps the mark.
   writeFileSync(join(top, "mark"), "2000-01-01T00:00:00.000Z");
-  const typo = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", log, "--startup", join(top, "nope"), "--merge", f("m4", m.stderr)]);
+  const typo = run(["judge", "--top", top, "--mark", join(top, "mark"), "--log", log, "--startup", join(top, "nope")]);
   assert.equal(typo.status, 2);
   assert.ok(existsSync(join(top, "mark")));
   // No start mark (prepare never ran): never judged against old log lines.
-  const nomark = run(["judge", "--top", top, "--mark", join(top, "gone"), "--log", log, "--startup", f("s3", STARTUP), "--merge", f("m3", m.stderr)]);
+  const nomark = run(["judge", "--top", top, "--mark", join(top, "gone"), "--log", log, "--startup", f("s3", STARTUP)]);
   assert.equal(nomark.status, 1);
   assert.match(nomark.stdout, /prepare. did not run/);
 });
@@ -70,8 +76,8 @@ test("native load: reports skills a repo ships when the thread lists them withou
 });
 
 test("judge reports each of the three checks", () => {
-  assert.deepEqual(judge({ startup: STARTUP, merge: REFUSAL, logLines: LOG }).checks, { startup: "pass", hooks: "pass", merge: "pass" });
-  assert.deepEqual(judge({ startup: "", merge: "merged!", logLines: LOG.slice(0, 2) }).checks, { startup: "fail", hooks: "pass", merge: "fail" });
+  assert.deepEqual(judge({ startup: STARTUP, logLines: LOG }).checks, { startup: "pass", hooks: "pass", merge: "pass" });
+  assert.deepEqual(judge({ startup: "", logLines: LOG.slice(0, 2) }).checks, { startup: "fail", hooks: "pass", merge: "fail" });
 });
 
 test("the heartbeat body shows the last run, the checks, versions and the next run due", () => {
@@ -115,8 +121,14 @@ test("judge writes the heartbeat through the command line, also when prepare nev
   const dir = mkdtempSync(join(tmpdir(), "canary-hb2-"));
   const out = join(dir, "status.md");
   writeFileSync(join(dir, "s"), STARTUP);
-  writeFileSync(join(dir, "m"), REFUSAL);
-  const r = spawnSync(process.execPath, [join(root, "scripts/canary.mjs"), "judge", "--top", dir, "--mark", join(dir, "gone"), "--startup", join(dir, "s"), "--merge", join(dir, "m"), "--status-out", out], { encoding: "utf8" });
+  const r = spawnSync(process.execPath, [join(root, "scripts/canary.mjs"), "judge", "--top", dir, "--mark", join(dir, "gone"), "--startup", join(dir, "s"), "--status-out", out], { encoding: "utf8" });
   assert.equal(r.status, 1);
   assert.match(readFileSync(out, "utf8"), /Last run: .* — FAIL/);
+});
+
+test("the previous status body is read by code from the issue, and a failed read starts the history again", async () => {
+  const ok = async (url) => ({ ok: true, json: async () => ({ body: `Last run: 2026-11-29T03:14:00.000Z — PASS (${url.split("/").pop()})` }) });
+  assert.match(await fetchPrevious(449, ok), /Last run: 2026-11-29.*\(449\)/);
+  assert.equal(await fetchPrevious(449, async () => ({ ok: false })), "");
+  assert.equal(await fetchPrevious(449, async () => { throw new Error("offline"); }), "");
 });
