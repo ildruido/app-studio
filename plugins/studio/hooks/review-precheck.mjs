@@ -67,6 +67,8 @@ const isRange = (spec) => !/\.(?:tgz|tar\.gz|tar)$/i.test(spec) && (/^[A-Za-z][A
 // Aliases that real dependency trees carry without the app asking: `@isaacs/cliui` (under glob 10 and others) installs the
 // CommonJS versions of three packages under a `-cjs` name. Each pair is fixed here; any other alias has to be the app's own.
 const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "strip-ansi", "wrap-ansi-cjs": "wrap-ansi" };
+// And one that real trees ask for as an optional peer only (`@typescript-eslint/typescript-estree`): it gets no entry of its own.
+const KNOWN_PEER_ALIASES = { "@typescript/native": "typescript" };
 /**
  * What code can say about a lockfile: the package entries that are not what their name says, as "<entry>: <why>" lines. An entry
  * must have a plain npm name and version, install from the npm registry address of exactly that name and version
@@ -80,8 +82,7 @@ const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "s
  * itself listed, whose place is a plain path and whose `name` and `version` are plainly that package's (npm installs an entry
  * without `resolved` from those two, so a `file:` path, an address or another name there is a source too). A bundled entry that
  * names a source in any of these ways is hand-written and is checked like any other. Every entry, bundled or not, may ask for its
- * own dependencies only as versions of registry packages (a semver range or a tag; an alias only for a known pair or an optional
- * peer): npm follows an address, a folder or a file written there as well, and adds an aliased package by itself. A lockfile that cannot be read this way is one problem itself.
+ * own dependencies only as versions of registry packages (a semver range or a tag; an alias only for a known pair): npm follows an address, a folder or a file written there as well, and adds an aliased package by itself. A lockfile that cannot be read this way is one problem itself.
  */
 export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
@@ -109,10 +110,12 @@ export function lockfileProblems(text, pkgText = null) {
       }
       for (const [dep, spec] of Object.entries(e[section])) {
         if (typeof spec === "string" && isRange(spec)) continue;
-        // An alias here makes npm add the aliased package itself, with no entry to read: only a known pair, or an optional peer (never installed).
+        // An alias here makes npm add the aliased package itself, with no entry to read (an optional peer too, once another entry
+        // asks for the same name): only a known pair.
         const to = typeof spec === "string" && spec.startsWith("npm:") && spec.lastIndexOf("@") > 4 ? [spec.slice(4, spec.lastIndexOf("@")), spec.slice(spec.lastIndexOf("@") + 1)] : null;
         const optionalPeer = section === "peerDependencies" && isObject(e.peerDependenciesMeta) && Object.hasOwn(e.peerDependenciesMeta, dep) && e.peerDependenciesMeta[dep]?.optional === true;
-        if (to && NPM_NAME.test(to[0]) && isRange(to[1]) && ((Object.hasOwn(KNOWN_ALIASES, dep) && KNOWN_ALIASES[dep] === to[0]) || optionalPeer)) continue;
+        const known = (pairs) => Object.hasOwn(pairs, dep) && pairs[dep] === to[0];
+        if (to && NPM_NAME.test(to[0]) && isRange(to[1]) && (known(KNOWN_ALIASES) || (optionalPeer && known(KNOWN_PEER_ALIASES)))) continue;
         specs.push(`asks for ${dep} from ${String(typeof spec === "string" ? spec : JSON.stringify(spec)).slice(0, 80)}, which is not a version of the registry package ${dep}`);
       }
     }
