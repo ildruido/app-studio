@@ -475,7 +475,7 @@ test("lockfileProblems names every entry that is not from the npm registry addre
     const got = inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), [section]: deps }, ...odd });
     assert.deepEqual(names(got), ["node_modules/is-number"], why);
   }
-  assert.match(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { "is-odd": "file:../../evil.tgz" } }, ...odd })[0], /asks for is-odd from file:\.\.\/\.\.\/evil\.tgz, which is not a version of a registry package/);
+  assert.match(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { "is-odd": "file:../../evil.tgz" } }, ...odd })[0], /asks for is-odd from file:\.\.\/\.\.\/evil\.tgz, which is not a version of the registry package is-odd/);
   assert.deepEqual(names(inside({ "node_modules/is-number/node_modules/is-even": { version: "1.0.0", inBundle: true, dependencies: { "is-odd": "https://evil.example/x.tgz" } } })), ["node_modules/is-number/node_modules/is-even"], "a bundled entry's dependencies are read as well");
   assert.deepEqual(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { a: "^1.0.0", b: ">=1.2.3 <2 || 3.x", c: "*", d: "", e: "latest", "string-width-cjs": "npm:string-width@^4.2.0", h: "~1.2.3-beta.1+build", j: ">= 2.1.2 < 3", k: "1.x || >=2.5.0 || 5.0.0 - 7.2.3", l: "^0.0.0-experimental-1a2b3c", m: "v1.2.3", n: "=1.0.0", o: "next-11", p: "2", q: "~> 1" }, peerDependencies: { i: "1 - 2", g: "npm:@scope/pkg@1.0.0-rc.1" }, peerDependenciesMeta: { g: { optional: true } }, bin: { x: "cli.js" }, engines: { node: ">=18" } } }), [], "ranges, tags and aliases as npm writes them");
   // A link is a link whatever else the entry says.
