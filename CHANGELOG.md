@@ -8,7 +8,7 @@ This file is written only by `node scripts/release.mjs render` from `releases/<v
 
 Live check: not needed
 
-- 3 changes:
+- 3 changes (PR #460):
   - The review gates check which package a lockfile entry installs, and exempt package.json only when code can rebuild it from the packs (#446, PR #459).
   - A cloud thread pushes only its own branch; server tests find the local database or say they skip; a release push stays green when hosting is not set up (a manual Deploy run fails red) (#451, PR #454).
   - Correct two release-note wordings: a manual Deploy run without hosting fails red (#451, PR #456).
