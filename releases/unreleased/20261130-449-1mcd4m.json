@@ -1,0 +1,56 @@
+{
+  "id": "20261130-449-1mcd4m",
+  "date": "2026-11-30",
+  "bump": "patch",
+  "summary": "The loader canary reads the merge gate's message from the hook log, so the thread saves no merge file, and code fetches the previous heartbeat itself",
+  "kind": "loader",
+  "refs": {
+    "issues": [
+      449
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "Nothing: the canary only checks the harness."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": [
+      "loader-follows-checkout",
+      "sync-and-idempotent"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "only a refused merge gets one more log line; this scenario does not use the merge hook"
+      },
+      {
+        "id": "helper-agent-sees-app-profile",
+        "reason": "only a refused merge gets one more log line; this scenario does not use the merge hook"
+      },
+      {
+        "id": "subagent-model-logged",
+        "reason": "only a refused merge gets one more log line; this scenario does not use the merge hook"
+      },
+      {
+        "id": "skill-effort-pin",
+        "reason": "only a refused merge gets one more log line; this scenario does not use the merge hook"
+      },
+      {
+        "id": "skills-effort-pins",
+        "reason": "only a refused merge gets one more log line; this scenario does not use the merge hook"
+      }
+    ],
+    "main": [
+      "loader-on-main"
+    ]
+  },
+  "status": {
+    "main": "pending"
+  },
+  "notVerified": [
+    "Not run in a real scheduled thread; tonight's run keeps the old instructions"
+  ]
+}
