@@ -21,10 +21,11 @@
 // that is exactly what `.claude/studio/lock.json` records (`harnessFiles`) is no lead, counts for no risk, and needs no
 // review or QA result at the push and merge gates. A harness file edited by hand no longer matches the lock and still does.
 // The same holds for what `install` and `pack add` write outside the harness folders while an app is set up: the bootstrap files
-// `install --discovery` puts in place (recorded like starter files) and `package.json` when `pack add` alone changed it (the lock's
-// `generated`). A lockfile npm wrote (`package-lock.json`, `npm-shrinkwrap.json`, in any folder) is never exempt for being generated.
-// Code reads every new or changed one (`lockfileProblems`): each package must
-// come from the npm registry and carry an integrity hash, or the diff needs the deeper reviewer and the entries are named. A new
+// `install --discovery` puts in place (recorded like starter files) and `package.json` when code can rebuild it: the base branch's
+// file plus nothing but entries the app's packs ship (`packageJsonFromPacks`; no record in the lock is trusted for this).
+// A lockfile npm wrote (`package-lock.json`, `npm-shrinkwrap.json`, in any folder) is never exempt for being generated.
+// Code reads every new or changed one (`lockfileProblems`): each package must come from the npm registry address of its own name
+// and version and carry an integrity hash, or the diff needs the deeper reviewer and the entries are named. A new
 // lockfile that passes does not count for the size of the diff, so its thousands of generated lines alone ask for no deep review.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -53,25 +54,87 @@ const hashText = (text) => createHash("sha256").update(text.replace(/\r\n/g, "\n
 const readJson = (text) => { try { return JSON.parse(text ?? ""); } catch { return null; } };
 
 const REGISTRY = "https://registry.npmjs.org/";
+const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+// What npm takes for a package name and a version. Checked before an address is built from them: a `/..` or a `#` in either
+// would make the expected address one that npm fetches from somewhere else.
+const NPM_NAME = /^(@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*$/;
+const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+// What an entry may ask for as a dependency: a range of versions as semver writes it (comparators, `x` and `*`, ` - `, `||`) or a
+// tag (one plain word). Nothing else: npm reads a spec with a `:` or a `/` as an address, a folder or a repo, one that starts
+// with `.` as a folder, and one that ends in `.tgz` or `.tar` as a file beside the package that asks.
+const PART = /^(?:[<>=~^]*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|[<>=~^]+|-|\|\|)$/;
+const isRange = (spec) => !/\.(?:tgz|tar\.gz|tar)$/i.test(spec) && (/^[A-Za-z][A-Za-z0-9-]*$/.test(spec) || spec.split(/\s+/).filter(Boolean).every((part) => PART.test(part)));
+// Aliases that real dependency trees carry without the app asking: `@isaacs/cliui` (under glob 10 and others) installs the
+// CommonJS versions of three packages under a `-cjs` name. Each pair is fixed here; any other alias has to be the app's own.
+const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "strip-ansi", "wrap-ansi-cjs": "wrap-ansi" };
+// And one that real trees ask for as an optional peer only (`@typescript-eslint/typescript-estree`): it gets no entry of its own.
+const KNOWN_PEER_ALIASES = { "@typescript/native": "typescript" };
 /**
- * What code can say about a lockfile: the package entries that do not come from the npm registry or carry no integrity hash, as
- * "<entry>: <why>" lines. The root package is not an entry, and neither is a package bundled inside another's tarball (npm
- * records no source for those; the parent's hash covers them): `inBundle` counts only for an entry nested under a parent package
- * that is itself listed. A lockfile that cannot be read this way is one problem itself.
+ * What code can say about a lockfile: the package entries that are not what their name says, as "<entry>: <why>" lines. An entry
+ * must have a plain npm name and version, install from the npm registry address of exactly that name and version
+ * (`<registry>/<name>/-/<name>-<version>.tgz`: a trusted name pointing at another package's tarball is named) and carry an
+ * integrity hash. An entry that installs another package under its name (an alias, `name` in the entry) passes only at the top
+ * level and only when the app's own `package.json` (`pkgText`, the file beside the lockfile) asks for exactly that alias
+ * (`npm:<name>@...`), or it is one of the few `KNOWN_ALIASES`. What the lockfile says about itself (its root entry, another
+ * entry's `dependencies`) proves nothing: those lines are written by hand as easily as the entry.
+ * The root package is not an entry, and neither is a package bundled inside another's tarball: npm records no source for those
+ * (the parent's hash covers them), so `inBundle` counts only for an entry with no `resolved`, nested under a parent package that is
+ * itself listed, whose place is a plain path and whose `name` and `version` are plainly that package's (npm installs an entry
+ * without `resolved` from those two, so a `file:` path, an address or another name there is a source too). A bundled entry that
+ * names a source in any of these ways is hand-written and is checked like any other. Every entry, bundled or not, may ask for its
+ * own dependencies only as versions of registry packages (a semver range or a tag; an alias only for a known pair): npm follows an address, a folder or a file written there as well, and adds an aliased package by itself. A lockfile that cannot be read this way is one problem itself.
  */
-export function lockfileProblems(text) {
+export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
   if (!lock || typeof lock !== "object") return ["not valid JSON"];
   if (!lock.packages || typeof lock.packages !== "object") return ["no `packages` list (an old lockfile format): its entries cannot be checked"];
+  const pkg = readJson(pkgText);
+  const asked = (alias, name) => DEP_SECTIONS.some((s) => isObject(pkg?.[s]) && Object.hasOwn(pkg[s], alias) && typeof pkg[s][alias] === "string" && pkg[s][alias].startsWith(`npm:${name}@`));
   const out = [];
-  for (const [name, e] of Object.entries(lock.packages)) {
-    if (name === "") continue;
-    const parent = name.includes("/node_modules/") ? name.slice(0, name.lastIndexOf("/node_modules/")) : null;
-    if (e?.inBundle === true && parent && parent in lock.packages) continue;
+  for (const [key, e] of Object.entries(lock.packages)) {
+    if (key === "") continue;
+    const parent = key.includes("/node_modules/") ? key.slice(0, key.lastIndexOf("/node_modules/")) : null;
+    const at = key.lastIndexOf("node_modules/");
+    const own = at === -1 ? null : key.slice(at + "node_modules/".length);
+    // The key is a plain path of package folders: a `..` in it would put the package somewhere else than under its parent.
+    const path = key.split(/(?:^|\/)node_modules\//);
+    const placed = path[0] === "" && path.length > 1 && path.slice(1).every((part) => NPM_NAME.test(part));
+    const knownAlias = (n) => Object.hasOwn(KNOWN_ALIASES, own) && KNOWN_ALIASES[own] === n;
+    // What the entry says its own dependencies are: npm follows these too, and fetches from an address or a folder written there.
+    const specs = [];
+    for (const section of DEP_SECTIONS) {
+      if (e?.[section] === undefined) continue;
+      if (!isObject(e[section])) {
+        specs.push(`its ${section} are not a list`);
+        continue;
+      }
+      for (const [dep, spec] of Object.entries(e[section])) {
+        if (typeof spec === "string" && isRange(spec)) continue;
+        // An alias here makes npm add the aliased package itself, with no entry to read (an optional peer too, once another entry
+        // asks for the same name): only a known pair.
+        const to = typeof spec === "string" && spec.startsWith("npm:") && spec.lastIndexOf("@") > 4 ? [spec.slice(4, spec.lastIndexOf("@")), spec.slice(spec.lastIndexOf("@") + 1)] : null;
+        const optionalPeer = section === "peerDependencies" && isObject(e.peerDependenciesMeta) && Object.hasOwn(e.peerDependenciesMeta, dep) && e.peerDependenciesMeta[dep]?.optional === true;
+        const known = (pairs) => Object.hasOwn(pairs, dep) && pairs[dep] === to[0];
+        if (to && NPM_NAME.test(to[0]) && isRange(to[1]) && (known(KNOWN_ALIASES) || (optionalPeer && known(KNOWN_PEER_ALIASES)))) continue;
+        specs.push(`asks for ${dep} from ${String(typeof spec === "string" ? spec : JSON.stringify(spec)).slice(0, 80)}, which is not a version of the registry package ${dep}`);
+      }
+    }
+    if (specs.length) {
+      out.push(`${key}: ${specs.join("; ")}`);
+      continue;
+    }
+    // Bundled: npm installs an entry with no `resolved` from its `name` and `version`, so those must say nothing but the key's own package.
+    if (e?.inBundle === true && e.resolved === undefined && !e.link && parent && Object.hasOwn(lock.packages, parent) && placed && typeof e.version === "string" && SEMVER.test(e.version) && (e.name === undefined || e.name === own || knownAlias(e.name))) continue;
     const why = [];
-    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link === true ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : "names no source");
+    if (!placed && own !== null) why.push("its place is not a plain path of package folders");
+    const name = typeof e?.name === "string" ? e.name : e?.name === undefined ? own : null;
+    const plain = typeof name === "string" && NPM_NAME.test(name) && typeof e?.version === "string" && SEMVER.test(e.version);
+    if (typeof e?.resolved !== "string" || !e.resolved.startsWith(REGISTRY)) why.push(e?.link ? "a link to a local folder, not the npm registry" : typeof e?.resolved === "string" ? `comes from ${e.resolved.slice(0, 80)}, not the npm registry` : e?.inBundle === true ? "marked as bundled, but its name or version is not plainly the package its place says (npm would install what they name)" : "names no source");
+    else if (e.link) why.push("a link to a local folder, not the npm registry");
+    else if (!plain || e.resolved !== `${REGISTRY}${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${e.version}.tgz`) why.push(`comes from ${e.resolved.slice(0, 120)}, which is not the npm registry address of ${plain ? `${name}@${e.version}` : "a plain package name and version"}`);
+    else if (name !== own && !knownAlias(name) && !(key === `node_modules/${own}` && asked(own, name))) why.push(`installs the package ${name} under the name ${own}, and the app's package.json does not ask for that`);
     if (typeof e?.integrity !== "string" || !/^sha(1|256|384|512)-\S+/.test(e.integrity)) why.push("no integrity hash");
-    if (why.length) out.push(`${name}: ${why.join("; ")}`);
+    if (why.length) out.push(`${key}: ${why.join("; ")}`);
   }
   return out;
 }
@@ -89,19 +152,53 @@ export function lockfileCheck(root, from, names) {
   for (const p of names.filter(isLockfile)) {
     const text = git(["show", `HEAD:${p}`], root);
     if (text === null) continue;
-    const found = lockfileProblems(text);
+    const found = lockfileProblems(text, git(["show", `HEAD:${p.replace(/[^/]+$/, PKG)}`], root)); // aliases are read from the package.json beside it
     for (const x of found) problems.push(`${p}: ${x}`);
     if (!found.length && git(["show", `${from}:${p}`], root) === null) clean.add(p);
   }
   return { problems, clean };
 }
 
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+// One text for a JSON value whatever order its keys are in.
+const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(",")}]` : isObject(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}` : JSON.stringify(v));
+/**
+ * True when `pack add` alone explains the committed `package.json` (`now`): it is written the way code writes it, and it is the
+ * base branch's file (`was`; with none, the file `pack add` starts a new app from, named after the lock's app) with nothing taken
+ * away or changed and nothing added but entries one of the app's packs ships (`packageJson` in `.claude/packs/<pack>/pack.json`,
+ * read through `packFile`, which returns null for a pack file that is not the harness's own). Nothing the app's lock says about
+ * `package.json` itself is believed: a script or a dependency written by hand is in no pack, so the file stays under review.
+ */
+export function packageJsonFromPacks(was, now, lock, packFile) {
+  const pkg = readJson(now);
+  if (now === null || !isObject(pkg) || now.replace(/\r\n/g, "\n") !== `${JSON.stringify(pkg, null, 2)}\n`) return false;
+  const slug = lock?.app?.slug;
+  const base = was === null ? (typeof slug === "string" && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? { name: slug, version: "0.0.0", private: true, type: "module", engines: { node: ">=22" } } : null) : readJson(was);
+  if (!isObject(base)) return false;
+  const offered = new Map(); // "<section>\0<key>" -> the values the app's packs ship for it
+  for (const name of Object.keys(lock?.packs ?? {})) {
+    const add = readJson(packFile(`.claude/packs/${name}/pack.json`))?.packageJson;
+    for (const [section, entries] of Object.entries(isObject(add) ? add : {}))
+      for (const [key, value] of Object.entries(isObject(entries) ? entries : {})) offered.set(`${section}\0${key}`, [...(offered.get(`${section}\0${key}`) ?? []), canon(value)]);
+  }
+  if (Object.keys(base).some((key) => !Object.hasOwn(pkg, key))) return false;
+  for (const [section, value] of Object.entries(pkg)) {
+    const old = Object.hasOwn(base, section) ? base[section] : undefined;
+    if (old !== undefined && canon(old) === canon(value)) continue;
+    if (!isObject(value) || (old !== undefined && !isObject(old))) return false;
+    if (Object.keys(old ?? {}).some((key) => !Object.hasOwn(value, key))) return false;
+    for (const [key, v] of Object.entries(value)) {
+      if (old && Object.hasOwn(old, key) ? canon(old[key]) !== canon(v) : !offered.get(`${section}\0${key}`)?.includes(canon(v))) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The changed files that are the harness's own, exactly as the lock at HEAD records them: a managed file or an untouched pack
  * starter file whose committed text has the lock's hash, a managed file the sync removed (in the base lock, gone from this one),
- * and the lock itself. Also `package.json` when `pack add` alone took it from the base branch's text to the committed one (the
- * lock's `generated` record: `from` holds the texts it started from, "" for no file, `to` the text it left; no other path is read
- * from there). A lockfile is one only where a pack ships it as a starter file. Read from the commits, not
+ * and the lock itself. Also `package.json` when code can rebuild it from the base branch's file and the packs
+ * (`packageJsonFromPacks`). A lockfile is one only where a pack ships it as a starter file. Read from the commits, not
  * the folder, because the gates judge the commit. Empty where there is no lock (app-studio itself) or the diff does not change the
  * lock (no sync, no pack change: nothing moved a harness file on purpose).
  */
@@ -119,13 +216,11 @@ export function harnessFiles(root, ref, names) {
     const text = want || p in before ? git(["show", `HEAD:${p}`], root) : null;
     if (want ? text !== null && hashText(text) === want : p in before && !(p in files) && text === null) out.add(p);
   }
-  // package.json: what the branch started from (where it left the base) must be a text the record started from.
-  const gen = lock.generated?.[PKG];
-  if (names.includes(PKG) && !out.has(PKG) && gen && typeof gen.to === "string" && Array.isArray(gen.from)) {
+  if (names.includes(PKG) && !out.has(PKG)) {
     const from = (git(["merge-base", ref, "HEAD"], root) ?? "").trim() || ref;
-    const was = git(["show", `${from}:${PKG}`], root);
-    const now = git(["show", `HEAD:${PKG}`], root);
-    if (now !== null && hashText(now) === gen.to && gen.from.includes(was === null ? "" : hashText(was))) out.add(PKG);
+    // A pack's own file counts when this diff left it alone (it was judged when it came in) or it is the lock's.
+    const packFile = (p) => (!names.includes(p) || out.has(p) ? git(["show", `HEAD:${p}`], root) : null);
+    if (packageJsonFromPacks(git(["show", `${from}:${PKG}`], root), git(["show", `HEAD:${PKG}`], root), lock, packFile)) out.add(PKG);
   }
   return out;
 }
@@ -181,7 +276,7 @@ export function risk(root, base = "main") {
   const big = lines > RISK_LINES;
   const high = paths.length > 0 || big || lockfile.length > 0;
   const reviewer = high ? "reviewer-deep" : "reviewer";
-  return { risk: high ? "high" : "routine", reviewer, newAgents: addedAgents(root, range), paths, lines, harness: harness.size, lockfile, because: [...(paths.length ? ["risky paths"] : []), ...(big ? [`more than ${RISK_LINES} lines changed`] : []), ...(lockfile.length ? [`${lockfile.length} lockfile ${lockfile.length === 1 ? "entry" : "entries"} not from the npm registry or without an integrity hash`] : [])] };
+  return { risk: high ? "high" : "routine", reviewer, newAgents: addedAgents(root, range), paths, lines, harness: harness.size, lockfile, because: [...(paths.length ? ["risky paths"] : []), ...(big ? [`more than ${RISK_LINES} lines changed`] : []), ...(lockfile.length ? [`${lockfile.length} lockfile ${lockfile.length === 1 ? "entry" : "entries"} not from the npm registry address of its own package, or without an integrity hash`] : [])] };
 }
 
 export function renderRisk(r) {
@@ -278,7 +373,7 @@ export function precheck(root, base = "main") {
     const from = (git(["merge-base", ref, "HEAD"], root) ?? "").trim() || ref;
     const bad = lockfileCheck(root, from, names.filter((n) => !harness.has(n))).problems;
     for (const p of bad.slice(0, LOCKFILE_SHOWN)) add("blocking", "lockfile-source", p.slice(0, p.indexOf(": ")), p.slice(p.indexOf(": ") + 2));
-    if (bad.length > LOCKFILE_SHOWN) add("blocking", "lockfile-source", "lockfiles", `and ${bad.length - LOCKFILE_SHOWN} more entries not from the npm registry or without an integrity hash`);
+    if (bad.length > LOCKFILE_SHOWN) add("blocking", "lockfile-source", "lockfiles", `and ${bad.length - LOCKFILE_SHOWN} more entries not from the npm registry address of its own package, or without an integrity hash`);
   }
   if (names.includes(".env") || newFiles.some((f) => /(^|\/)\.env(\.|$)/.test(f) && !/\.example$/.test(f))) add("blocking", "env-file", ".env", "an env file is part of the diff");
 

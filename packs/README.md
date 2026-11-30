@@ -64,7 +64,7 @@ Adding `web` to an app that started as an artifact: its CI workflow differs from
 
 ```
 packs/<name>/
-  pack.json    name, version, requires, packageJson (scripts and dependencies added if absent), supersededBy
+  pack.json    name, version, requires, packageJson (scripts and dependencies added if absent), supersededBy; lands in .claude/packs/<name>/ too, where the review gates read packageJson
   managed/     docs kept in step like the skills; land in .claude/packs/<name>/ (STACK, RELEASE, QA, REVIEW)
   starter/     files copied once into the app's root; {{slug}} and {{title}} are filled in; the app owns them afterwards
   skills/      modules only: <skill>/SKILL.md (and its files), kept in step in the app's .claude/skills/

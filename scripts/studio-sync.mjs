@@ -26,7 +26,7 @@
 // app's copy (.claude/studio/studio-sync.mjs, app-studio defaults to $STUDIO_DIR, then ../app-studio).
 // The app's .claude/studio/lock.json pins the studio version and a hash of every managed file.
 // A stack pack (packs/<name>/) adds two kinds of file: `managed/` files (checklists and release
-// notes, kept in step like the skills, under .claude/packs/<name>/) and `starter/` files (CI, configs,
+// notes, kept in step like the skills, under .claude/packs/<name>/, with the pack's own `pack.json`) and `starter/` files (CI, configs,
 // server, adapters: copied once, with {{slug}} and {{title}} filled in, and the app's own afterwards;
 // check only notes when app-studio's version changed, and pull refreshes the ones left unedited).
 // A module may also ship skills (`skills/<skill>/`) and agents (`agents/<agent>.md`): they land in
@@ -750,6 +750,9 @@ export function masterFiles(studio, packs = []) {
     for (const src of listFiles(base, { dotfiles: true })) {
       files[`.claude/packs/${name}/${toPosix(relative(base, src))}`] = { src, hash: hashFile(src) };
     }
+    // The pack's own description travels with it: the review gates read its `packageJson` entries to rebuild the app's package.json.
+    const about = join(packDir(studio, name), "pack.json");
+    files[`.claude/packs/${name}/pack.json`] = { src: about, hash: hashFile(about) };
   }
   // A module may ship skills (`skills/<skill>/...`) and agents (`agents/<agent>.md`): they land in
   // .claude/skills/ and .claude/agents/ like the core's. A name the core or an earlier pack already
@@ -893,7 +896,6 @@ function writeLock(app, lock) {
   if (Array.isArray(lock.ownStarters)) out.ownStarters = lock.ownStarters.filter((name) => name in (lock.packs ?? {})).sort();
   out.files = sortKeys(lock.files);
   if (lock.starters && Object.keys(lock.starters).length) out.starters = sortKeys(lock.starters);
-  if (lock.generated && Object.keys(lock.generated).length) out.generated = sortKeys(lock.generated);
   mkdirSync(dirname(join(app, LOCK)), { recursive: true });
   writeFileSync(join(app, LOCK), `${JSON.stringify(out, null, 2)}\n`);
 }
@@ -1330,19 +1332,11 @@ export function addPacks(app, studio, names, { slug, title, force = false } = {}
   result.added = fresh;
   result.kept = [];
   result.partners = partnerGaps(studio, order);
-  // package.json as this command leaves it is recorded (`generated`: the text it started from and the text it left), so the review
-  // gates can tell that code alone took it from the base branch's file to the committed one. `from` is "" for no file. A second
-  // `pack add` on top of the first keeps the first's starting points; any other text in between starts the record again.
-  const pkgFile = join(app, "package.json");
-  const pkgBefore = existsSync(pkgFile) ? hashFile(pkgFile) : "";
+  // package.json: the review gates rebuild it from the base branch's file and the packs' own entries (`.claude/packs/<pack>/pack.json`),
+  // so nothing about it is recorded in the lock.
   result.packageJson = mergePackageJson(app, studio, fresh, vars);
 
   const after = readLock(app);
-  if (result.packageJson.length) {
-    const prev = after.generated?.["package.json"];
-    const chained = prev && prev.to === pkgBefore && Array.isArray(prev.from) ? prev.from : [];
-    after.generated = { ...after.generated, "package.json": { from: [...new Set([...chained, pkgBefore])], to: hashFile(pkgFile) } };
-  }
   const starters = starterFiles(studio, fresh, vars, order);
   for (const [path, m] of Object.entries(starters)) {
     const dest = join(app, path);
