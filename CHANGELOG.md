@@ -4,6 +4,20 @@ All notable changes to the studio harness, newest first. Versions follow SemVer:
 
 This file is written only by `node scripts/release.mjs render` from `releases/<version>.json`; do not edit it. Releases up to 0.36.2 are kept unchanged in `docs/CHANGELOG-legacy.md`.
 
+## [0.48.3] - 2026-11-30
+
+Live check: not needed
+
+- 3 changes (PR #460):
+  - The review gates check which package a lockfile entry installs, and exempt package.json only when code can rebuild it from the packs (#446, PR #459).
+  - A cloud thread pushes only its own branch; server tests find the local database or say they skip; a release push stays green when hosting is not set up (a manual Deploy run fails red) (#451, PR #454).
+  - Correct two release-note wordings: a manual Deploy run without hosting fails red (#451, PR #456).
+- For the App Creator: A lockfile entry that installs another package than its name says, or a bundled entry that names its own source, now asks for the deep review and is named.; A package.json changed by hand is always reviewed, also at start building: only the entries the app's packs ship are taken as the harness's own.; Web apps: an app's server tests now find the cloud thread's Postgres by themselves, and print one loud line when there is none. A release push no longer ends in a red Deploy run on main when hosting is not set up yet (web and static-site apps); a manual Run workflow without hosting still fails red, with a clear message. A cloud thread is told, beside the branch rule, to push only its own branch.; Release notes for web and static-site apps now say: a release push without hosting stays green, a manual Run workflow without hosting fails red..
+- **App action:** none.
+- **Admin action:** none.
+- Checks: branch none (checked by hand at the #350 checkpoints); main none.
+- Not verified: The gates in a live Project thread: tests ran the scripts in scratch repos; the studio-scratch regression set runs on the release (#457).; A forged entry in the app's own lock file (#425) still exempts any file, package.json and a pack's pack.json included: accepted as after-1.0 only if the App-Studio Owner confirms.; An alias the app's own package.json asks for is trusted as written there; package.json itself is under review unless a pack ships that entry. A tree with an alias other than the four fixed pairs (string-width-cjs, strip-ansi-cjs, wrap-ansi-cjs, and typescript as the optional peer @typescript/native) asks for the deep review each time its lockfile changes.; A lockfile for a mirror registry (.npmrc) is still flagged entry by entry, and a changed .npmrc asks for no deep review (after 1.0).; Real lockfiles checked for false alarms: web, artifact, web+artifact, static-site, web+ai-web+user+roadmap, the web server's own, a glob 10 tree, npm 10 itself (195 bundled entries), vite+vitest+typescript, eslint+playwright+jest, webpack+babel+sharp+esbuild, and an 870-entry tree with express, next and typescript-eslint (none raised). Other dependency trees were not generated.; A lockfile entry's bin list is not checked: a hand-written one can link a command name (such as node) to a file of that same registry package, never to other code.; The lockfile rule went through six rounds of the repo's deep review; the first five each found a new way to make npm install other code from a clean-looking lockfile (all fixed and kept as tests), the sixth found none. It is a strong check, not a proof: npm reads more of a lockfile than any reviewer has listed.; A branch that swaps package-lock.json for a yarn.lock is not read by this rule (the lockfile leaves the diff, so it gets the standard review).; Whether the integrity hash belongs to the tarball: code cannot check that without the registry (it is what npm itself checks at install).; Starter files reach new apps only, not existing ones. The Deploy workflow change was not run on GitHub. The one-branch rule is prose, not a hook guard.; No test for this fix: starter and workflow files: server tests were run by hand against a local Postgres (84 passed); Docs only; nothing was run.; No test for this fix: docs only.
+
 ## [0.48.2] - 2026-11-29
 
 Live check: not needed
