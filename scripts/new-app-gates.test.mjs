@@ -412,7 +412,7 @@ test("lockfileProblems names every entry that is not from the npm registry addre
     ["only another entry asks for it", { "node_modules/parent": { ...entry("parent"), dependencies: { "is-number": "npm:evil-pkg@^1.0.0" } } }, {}, pkgAsks({})],
   ]) {
     const found = lockfileProblems(withEntries({ ...alias, ...more }, root), pkgText);
-    assert.deepEqual(names(found), ["node_modules/is-number"], why);
+    assert.deepEqual(names(found), ["node_modules/is-number", ...Object.keys(more)], why); // the entry that asks is named too: npm would add such an alias by itself
     assert.match(found[0], /installs the package evil-pkg under the name is-number/, why);
   }
   assert.deepEqual(names(lockfileProblems(withEntries({ "node_modules/is-number": { ...entry("evil-pkg"), name: "other" } }), pkgAsks({ "is-number": "npm:other@1" }))), ["node_modules/is-number"], "an alias whose address is a third package");
@@ -459,6 +459,17 @@ test("lockfileProblems names every entry that is not from the npm registry addre
     ["an alias with an address", { "is-odd": "npm:is-odd@https://evil.example/x.tgz" }],
     ["an alias to no plain name", { "is-odd": "npm:../evil@1.0.0" }],
     ["a spec that is not text", { "is-odd": ["^3.0.1"] }],
+    ["the package's own folder", { "is-odd": "." }],
+    ["the folder above", { "is-odd": ".." }],
+    ["a folder inside", { "is-odd": ".evil" }],
+    ["a file beside the package", { "is-odd": "evil.tgz" }],
+    ["a file beside the package, in capitals", { "is-odd": "x.TAR" }],
+    ["a version that ends like a file", { "is-odd": "1.0.0-x.tgz" }],
+    ["a file under an alias", { "string-width-cjs": "npm:string-width@evil.tgz" }],
+    ["an alias npm would add by itself", { "is-odd": "npm:is-even@1.0.0" }],
+    ["the same as a required peer", { "is-odd": "npm:is-even@1.0.0" }, "peerDependencies"],
+    ["a known alias name for another package", { "string-width-cjs": "npm:evil-pkg@^4.2.0" }],
+    ["words with a space", { "is-odd": "evil pkg" }],
     ["a section that is not a list", "file:../../evil.tgz"],
   ]) {
     const got = inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), [section]: deps }, ...odd });
@@ -466,7 +477,7 @@ test("lockfileProblems names every entry that is not from the npm registry addre
   }
   assert.match(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { "is-odd": "file:../../evil.tgz" } }, ...odd })[0], /asks for is-odd from file:\.\.\/\.\.\/evil\.tgz, which is not a version of a registry package/);
   assert.deepEqual(names(inside({ "node_modules/is-number/node_modules/is-even": { version: "1.0.0", inBundle: true, dependencies: { "is-odd": "https://evil.example/x.tgz" } } })), ["node_modules/is-number/node_modules/is-even"], "a bundled entry's dependencies are read as well");
-  assert.deepEqual(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { a: "^1.0.0", b: ">=1.2.3 <2 || 3.x", c: "*", d: "", e: "latest", f: "npm:string-width@^4.2.0", g: "npm:@scope/pkg@1.0.0-rc.1", h: "~1.2.3-beta.1+build" }, peerDependencies: { i: "1 - 2" }, peerDependenciesMeta: { i: { optional: true } }, bin: { x: "cli.js" }, engines: { node: ">=18" } } }), [], "ranges, tags and aliases as npm writes them");
+  assert.deepEqual(inside({ "node_modules/is-number": { ...entry("is-number", "7.0.0"), dependencies: { a: "^1.0.0", b: ">=1.2.3 <2 || 3.x", c: "*", d: "", e: "latest", "string-width-cjs": "npm:string-width@^4.2.0", h: "~1.2.3-beta.1+build", j: ">= 2.1.2 < 3", k: "1.x || >=2.5.0 || 5.0.0 - 7.2.3", l: "^0.0.0-experimental-1a2b3c", m: "v1.2.3", n: "=1.0.0", o: "next-11", p: "2", q: "~> 1" }, peerDependencies: { i: "1 - 2", g: "npm:@scope/pkg@1.0.0-rc.1" }, peerDependenciesMeta: { g: { optional: true } }, bin: { x: "cli.js" }, engines: { node: ">=18" } } }), [], "ranges, tags and aliases as npm writes them");
   // A link is a link whatever else the entry says.
   assert.deepEqual(names(inside({ "node_modules/linked": { ...entry("linked"), link: true }, "node_modules/is-number/node_modules/one": { version: "1.0.0", inBundle: true, link: 1 } })), ["node_modules/linked", "node_modules/is-number/node_modules/one"]);
 });

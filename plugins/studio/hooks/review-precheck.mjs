@@ -59,8 +59,11 @@ const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies",
 // would make the expected address one that npm fetches from somewhere else.
 const NPM_NAME = /^(@[A-Za-z0-9~-][A-Za-z0-9._~-]*\/)?[A-Za-z0-9~-][A-Za-z0-9._~-]*$/;
 const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
-// A version, a range of versions or a tag: nothing with a `:` or a `/`, which is how an address, a folder or a git repo is written.
-const RANGE = /^[0-9A-Za-z.*^~<>=|\s+-]*$/;
+// What an entry may ask for as a dependency: a range of versions as semver writes it (comparators, `x` and `*`, ` - `, `||`) or a
+// tag (one plain word). Nothing else: npm reads a spec with a `:` or a `/` as an address, a folder or a repo, one that starts
+// with `.` as a folder, and one that ends in `.tgz` or `.tar` as a file beside the package that asks.
+const PART = /^(?:[<>=~^]*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|[<>=~^]+|-|\|\|)$/;
+const isRange = (spec) => !/\.(?:tgz|tar\.gz|tar)$/i.test(spec) && (/^[A-Za-z][A-Za-z0-9-]*$/.test(spec) || spec.split(/\s+/).filter(Boolean).every((part) => PART.test(part)));
 // Aliases that real dependency trees carry without the app asking: `@isaacs/cliui` (under glob 10 and others) installs the
 // CommonJS versions of three packages under a `-cjs` name. Each pair is fixed here; any other alias has to be the app's own.
 const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "strip-ansi", "wrap-ansi-cjs": "wrap-ansi" };
@@ -77,8 +80,8 @@ const KNOWN_ALIASES = { "string-width-cjs": "string-width", "strip-ansi-cjs": "s
  * itself listed, whose place is a plain path and whose `name` and `version` are plainly that package's (npm installs an entry
  * without `resolved` from those two, so a `file:` path, an address or another name there is a source too). A bundled entry that
  * names a source in any of these ways is hand-written and is checked like any other. Every entry, bundled or not, may ask for its
- * own dependencies only as versions of registry packages (a range, a tag, or `npm:<name>@<range>`): npm follows an address or a
- * folder written there as well. A lockfile that cannot be read this way is one problem itself.
+ * own dependencies only as versions of registry packages (a semver range or a tag; an alias only for a known pair or an optional
+ * peer): npm follows an address, a folder or a file written there as well, and adds an aliased package by itself. A lockfile that cannot be read this way is one problem itself.
  */
 export function lockfileProblems(text, pkgText = null) {
   const lock = readJson(text);
@@ -100,8 +103,18 @@ export function lockfileProblems(text, pkgText = null) {
     const specs = [];
     for (const section of DEP_SECTIONS) {
       if (e?.[section] === undefined) continue;
-      if (!isObject(e[section])) specs.push(`its ${section} are not a list`);
-      else for (const [dep, spec] of Object.entries(e[section])) if (typeof spec !== "string" || !(RANGE.test(spec) || (spec.startsWith("npm:") && spec.lastIndexOf("@") > 4 && NPM_NAME.test(spec.slice(4, spec.lastIndexOf("@"))) && RANGE.test(spec.slice(spec.lastIndexOf("@") + 1))))) specs.push(`asks for ${dep} from ${String(typeof spec === "string" ? spec : JSON.stringify(spec)).slice(0, 80)}, which is not a version of a registry package`);
+      if (!isObject(e[section])) {
+        specs.push(`its ${section} are not a list`);
+        continue;
+      }
+      for (const [dep, spec] of Object.entries(e[section])) {
+        if (typeof spec === "string" && isRange(spec)) continue;
+        // An alias here makes npm add the aliased package itself, with no entry to read: only a known pair, or an optional peer (never installed).
+        const to = typeof spec === "string" && spec.startsWith("npm:") && spec.lastIndexOf("@") > 4 ? [spec.slice(4, spec.lastIndexOf("@")), spec.slice(spec.lastIndexOf("@") + 1)] : null;
+        const optionalPeer = section === "peerDependencies" && isObject(e.peerDependenciesMeta) && Object.hasOwn(e.peerDependenciesMeta, dep) && e.peerDependenciesMeta[dep]?.optional === true;
+        if (to && NPM_NAME.test(to[0]) && isRange(to[1]) && ((Object.hasOwn(KNOWN_ALIASES, dep) && KNOWN_ALIASES[dep] === to[0]) || optionalPeer)) continue;
+        specs.push(`asks for ${dep} from ${String(typeof spec === "string" ? spec : JSON.stringify(spec)).slice(0, 80)}, which is not a version of the registry package ${dep}`);
+      }
     }
     if (specs.length) {
       out.push(`${key}: ${specs.join("; ")}`);
