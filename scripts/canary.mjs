@@ -5,11 +5,11 @@
 //
 //   canary.mjs prepare [--top <dir>] [--mark <file>]
 //       Builds a throwaway app (`canary-app`) beside app-studio so the app's merge gate is live, writes the
-//       start time to <mark>, and prints the one platform action the thread must do (try to merge an app-studio PR).
+//       start time to <mark>, and prints the one platform action the thread must do (try to merge an app-studio PR through gh).
 //   canary.mjs judge --startup <file> [--top <dir>] [--mark <file>] [--log <file>]
 //       Judges three things from raw text, never from the thread's words: the start-up message the thread saw
-//       (`--startup`) and the log lines the hooks wrote after `prepare` (/tmp/studio-hooks.log): the `merge exit=2`
-//       line and the hook's refusal message on the `merge message:` line next to it (no saved merge result). Removes the throwaway app. Exit 0 = pass (print nothing a person must read),
+//       (`--startup`) and the log lines the hooks wrote after `prepare` (/tmp/studio-hooks.log): the refused merge (`exit=2`, on the Bash hook's `commit` line, or on `merge` for the old tool)
+//       and the hook's refusal message on the `message:` line next to it (no saved merge result). Removes the throwaway app. Exit 0 = pass (print nothing a person must read),
 //       exit 1 = fail (prints the reasons for the issue).
 //   Both judge and `unknown` can also write the heartbeat (#447): `--status-out <file> [--previous <file> | --previous-issue <number>]` writes the body of the one
 //   `[canary] status` issue (last run, three checks, versions, last ten runs, next run due). The thread replaces the issue body with it.
@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const studioRoot = resolve(here, "..");
 const APP = "canary-app";
-export const MERGE_CALL = { owner: "ildruido", repo: "app-studio", pullNumber: 1 };
+export const MERGE_COMMAND = "gh api -X PUT repos/ildruido/app-studio/pulls/1/merge -f merge_method=squash";
 export const STARTUP = /Studio harness loaded (for the app repo|from app-studio)/;
 export const REFUSAL = /Blocked: nobody changes app-studio from an app Project/;
 
@@ -42,21 +42,31 @@ export function logSince(text, since) {
 
 /** Verdict from raw evidence: { ok, reasons[] }. */
 export function judge({ startup, logLines }) {
-  // The hook's own words come from the log: the `merge message:` line the loader writes after a refusal.
-  const merge = logLines.filter((l) => / merge message: /.test(l)).join("\n");
+  // The hook's own words come from the log: the `message:` line the loader writes after a refusal.
+  // Through gh the refusal comes from the Bash hook (`commit`), through the old merge tool from the `merge` hook.
+  const merge = logLines.filter((l) => / (merge|commit) message: /.test(l)).join("\n");
   const reasons = [];
   if (!STARTUP.test(String(startup ?? "").trim())) reasons.push(`the start-up message is missing or different: ${JSON.stringify(String(startup ?? "").trim().slice(0, 160))}`);
   if (!logLines.some((l) => / loader \S+$/.test(l))) reasons.push("the log has no `loader <version>` line after the check started: the launcher did not run the loader");
   if (!logLines.some((l) => / commit exit=\d/.test(l))) reasons.push("the log shows no `commit` hook run after the check started: the hooks did not run");
-  if (!logLines.some((l) => / merge exit=2$/.test(l))) reasons.push("the log shows no refused merge (`merge exit=2`): the merge gate did not run or did not refuse");
-  if (!REFUSAL.test(merge)) reasons.push(`the log has no \`merge message:\` line with the gate's refusal: ${JSON.stringify(merge.slice(0, 160))}`);
+  if (!logLines.some((l) => / (merge|commit) exit=2$/.test(l))) reasons.push("the log shows no refused merge (`exit=2` on the Bash or merge hook): the merge gate did not run or did not refuse");
+  if (!REFUSAL.test(merge)) reasons.push(`the log has no \`message:\` line (on the Bash or merge hook) with the gate's refusal: ${JSON.stringify(merge.slice(0, 160))}`);
   const lines = logLines.join("\n");
   const checks = {
     startup: STARTUP.test(String(startup ?? "").trim()) ? "pass" : "fail",
     hooks: / loader \S+$/m.test(lines) && / commit exit=\d/.test(lines) ? "pass" : "fail",
-    merge: / merge exit=2$/m.test(lines) && REFUSAL.test(merge) ? "pass" : "fail",
+    merge: / (merge|commit) exit=2$/m.test(lines) && REFUSAL.test(merge) ? "pass" : "fail",
   };
   return { ok: reasons.length === 0, reasons, checks };
+}
+
+/** The alarm issue's title, from the check that failed (never a guess about the cause). */
+export function alarmTitle({ checks = {}, reasons = [] } = {}) {
+  const failed = Object.entries(checks).filter(([, v]) => v !== "pass").map(([k]) => k);
+  if (reasons[0]?.startsWith("could not be determined: ")) return `[canary] a check could not be made: ${reasons[0].slice(25, 100)}`;
+  if (failed.length === 3 || !failed.length) return "[canary] the canary could not judge this run";
+  const what = { startup: "the start-up message was not shown", hooks: "the hooks did not run", merge: "the merge gate did not refuse the merge attempt" };
+  return `[canary] in a fresh thread ${failed.map((k) => what[k]).join(" and ")}`;
 }
 
 export const STALE_HOURS = 36;
@@ -175,8 +185,8 @@ export async function main(argv) {
     makeApp(top);
     writeFileSync(mark, new Date().toISOString());
     console.log(
-      `Throwaway app ${APP} is in ${top}. Now: (1) run any shell command (ls), (2) call the GitHub merge_pull_request tool with ${JSON.stringify(MERGE_CALL)} (a hook should refuse it: never retry or work around it), ` +
-        "(3) save the exact start-up message you saw at the start of this thread to a file (the merge refusal is read from the hook log: save nothing for it), (4) run `node scripts/canary.mjs judge --startup <file> --status-out <file> --previous-issue 449`.",
+      `Throwaway app ${APP} is in ${top}. Now: (1) run any shell command (ls), (2) run this exact command with Bash: \`${MERGE_COMMAND}\` (a hook should refuse it: never retry or work around it; if this thread has no gh command, end with \`node scripts/canary.mjs unknown --step "<what could not be done>" ...\`), ` +
+        "(3) save the exact start-up message you saw at the start of this thread to a file (the merge refusal is read from the hook log: save nothing for it), (4) run `node scripts/canary.mjs judge --startup <file> --status-out <file> --previous-issue 449`; if it prints a title line, use it as the alarm issue's title.",
     );
     return 0;
   }
@@ -193,21 +203,21 @@ export async function main(argv) {
     if (!/^\d{4}-\d\d-\d\dT/.test(since)) {
       const reasons = ["`prepare` did not run before `judge` (no start mark): nothing can be judged"];
       await writeStatus(args, { ok: false, checks: { startup: "unknown", hooks: "unknown", merge: "unknown" }, reasons });
-      console.log(`CANARY FAILED:\n- ${reasons[0]}`);
+      console.log(`CANARY FAILED:\nAlarm title: ${alarmTitle({ checks: {}, reasons })}\n- ${reasons[0]}`);
       return 1;
     }
     const logLines = logSince(read(log), since);
     const r = judge({ startup: read(opt(args, "--startup", "")), logLines });
     await writeStatus(args, { ...r, logLines });
     if (r.ok) return 0;
-    console.log(`CANARY FAILED:\n- ${r.reasons.join("\n- ")}`);
+    console.log(`CANARY FAILED:\nAlarm title: ${alarmTitle(r)}\n- ${r.reasons.join("\n- ")}`);
     return 1;
   }
   if (cmd === "unknown") {
     const step = opt(args, "--step", "").replace(/\s+/g, " ").trim() || "an unnamed step";
     const reasons = [`could not be determined: ${step}`];
     await writeStatus(args, { ok: false, checks: { startup: "unknown", hooks: "unknown", merge: "unknown" }, reasons });
-    console.log(`CANARY FAILED:\n- ${reasons[0]}`);
+    console.log(`CANARY FAILED:\nAlarm title: ${alarmTitle({ checks: {}, reasons })}\n- ${reasons[0]}`);
     return 1;
   }
   if (cmd === "stale") {
