@@ -39,7 +39,8 @@
   },
   "notVerified": [
     "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
-    "A gh call hidden inside a script file or another program (node -e, python) is not seen: the hook reads the shell command only",
+    "Known limits, not judged: gh hidden in a script file, another program (node -e, python), a gh alias, a variable ($G pr merge) or text fed to a shell by a pipe or here-string; sudo -u <user> bash <<EOF and while bash <<EOF bodies; obfuscated $'\\x..' escapes; a here-document inside $(...) closed on a line that only starts with its closing word",
+    "Same as the old tool route, not widened here: non-GET calls to app-studio other than merges, reviews and file writes; file writes, gh repo sync and merge-upstream in an Owner-merged repo",
     "The canary still fails until fix 3; build-feature/merge.md and finish.mjs still name the old tools until fix 2"
   ]
 }
