@@ -91,6 +91,8 @@ function bodySubs(body) {
 }
 
 const SHELL_READS = /(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/;
+// The gate's own reading also sees a shell behind a prefix word (`sudo sh <<EOF`, `then bash <<EOF`).
+const SHELL_READS_BODY = /(^|[;&|({])\s*((sudo|env|time|nohup|command|exec|then|do|else|!)\s+(-\S+\s+)*|\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/;
 
 /**
  * A command line without its here-document bodies, read the way the shell does: `<<WORD` starts one only where it is an
@@ -100,10 +102,10 @@ const SHELL_READS = /(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|sour
  */
 function dropHeredocs(command, subs) {
   const n = command.length;
-  const stack = [{ quote: null, depth: 0, tick: false }];
+  // `bare`: the current line's text outside quotes, at this level of substitution: what names the command that reads a body.
+  const stack = [{ quote: null, depth: 0, tick: false, bare: "" }];
   const pending = [];
   let out = "";
-  let bare = ""; // the current line's text outside quotes and substitutions: what names the command that reads a body
   for (let i = 0; i < n; ) {
     const ch = command[i];
     const c = stack[stack.length - 1];
@@ -116,11 +118,11 @@ function dropHeredocs(command, subs) {
       take();
     } else if (ch === "\\") take(2);
     else if (ch === "$" && command[i + 1] === "(") {
-      stack.push({ quote: null, depth: 0, tick: false });
+      stack.push({ quote: null, depth: 0, tick: false, bare: "" });
       take(2);
     } else if (ch === "`") {
       if (c.tick) stack.pop();
-      else stack.push({ quote: null, depth: 0, tick: true });
+      else stack.push({ quote: null, depth: 0, tick: true, bare: "" });
       take();
     } else if (c.quote === '"') {
       if (ch === '"') c.quote = null;
@@ -133,7 +135,7 @@ function dropHeredocs(command, subs) {
       take((nl < 0 ? n : nl) - i);
     } else if (ch === "(") {
       c.depth++;
-      if (stack.length === 1) bare += ch;
+      c.bare += ch;
       take();
     } else if (ch === ")") {
       if (c.depth > 0) c.depth--;
@@ -143,26 +145,26 @@ function dropHeredocs(command, subs) {
     else if (ch === "<" && command[i + 1] === "<") {
       // The closing word is a whole shell word (`RELEASE-NOTES`, 'PR-BODY'); one this check can't read whole (mixed quoting, a `$`) is refused.
       const m = /^<<-?[ \t]*(?:(['"])([^'"\n]+)\1|(\\?)([^\s;&|<>()'"`$\\]+))(?=[\s;&|<>()]|$)/.exec(command.slice(i, i + 300));
-      if (m) pending.push({ word: m[2] ?? m[4], quoted: Boolean(m[1] || m[3]) });
+      if (m) pending.push({ word: m[2] ?? m[4], quoted: Boolean(m[1] || m[3]), tabs: /^<<-/.test(m[0]) });
       else subs.open = true;
       i += m ? m[0].length : 2; // the operator itself is no word of the command
-    } else if (ch === "\n" && pending.length && SHELL_READS.test(bare)) {
+    } else if (ch === "\n" && pending.length && SHELL_READS_BODY.test(c.bare)) {
       pending.length = 0; // a shell reads this body: it stays, as commands
-      bare = "";
+      c.bare = "";
       take();
     } else if (ch === "\n" && pending.length) {
       let at = i;
       for (const doc of pending.splice(0)) {
         const lines = [];
         for (let j = at + 1; ; ) {
-          if (j > n) {
-            at = n;
-            break;
-          }
-          const nl = command.indexOf("\n", j);
+          const nl = j > n ? -1 : command.indexOf("\n", j);
           const end = nl < 0 ? n : nl;
-          const line = command.slice(j, end);
-          if (line.trim() === doc.word || nl < 0) {
+          const line = command.slice(Math.min(j, n), end);
+          // The shell closes a body only on the word alone on its line (after leading tabs, for `<<-`).
+          const closes = (doc.tabs ? line.replace(/^\t+/, "") : line) === doc.word;
+          if (closes || nl < 0) {
+            // No closing line (also `1 << 3` read as a here-document): what follows can't be read for sure.
+            if (!closes) subs.open = true;
             at = end;
             break;
           }
@@ -177,8 +179,8 @@ function dropHeredocs(command, subs) {
       }
       i = at; // the new line after the closing word comes next, as an ordinary one
     } else {
-      if (ch === "\n") bare = "";
-      else if (stack.length === 1) bare += ch;
+      if (ch === "\n") c.bare = "";
+      else c.bare += ch;
       take();
     }
   }
@@ -202,12 +204,26 @@ function shellTokens(command, subs = null) {
   const out = [];
   let word = null;
   let quote = null;
+  let skip = false; // the next word is a redirect's target, no word of the command
   const end = () => {
-    if (word !== null) out.push({ word });
+    if (word !== null) {
+      if (skip) skip = false;
+      else out.push({ word });
+    }
     word = null;
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    // An unquoted redirect (`> out.json`, `2>&1`, `&>log`, `>|`, `<<< text`), read here because only here is quoting known:
+    // it ends the word before it (a number glued to it is its file descriptor) and its target is skipped.
+    if (subs && quote === null && (ch === "<" || ch === ">" || (ch === "&" && text[i + 1] === ">"))) {
+      if (word !== null && /^\d+$/.test(word)) word = null;
+      end();
+      while (i + 1 < text.length && "<>".includes(text[i + 1])) i++;
+      if (text[i + 1] === "&" || text[i + 1] === "|") i++;
+      skip = text[i + 1] !== "(" && !/^\s*\(/.test(text.slice(i + 1)); // `<(...)` holds commands, read as such
+      continue;
+    }
     if (subs && quote !== "'" && ((ch === "$" && text[i + 1] === "(") || ch === "`")) {
       const end = subEnd(text, i);
       if (end >= text.length) subs.open = true; // it never closed: the command can't be read for sure
@@ -240,6 +256,7 @@ function shellTokens(command, subs = null) {
       out.push({ op: ";", rest: text.slice(i).split(/&&|;|\n/)[0] });
     } else if (ch === "\n") {
       end();
+      skip = false;
       out.push({ op: ";" });
     } else if (/\s/.test(ch)) {
       end();
@@ -247,6 +264,7 @@ function shellTokens(command, subs = null) {
       word = (word ?? "") + ch; // a redirect (2>&1, &>file), not a separator
     } else if (";&|()".includes(ch)) {
       end();
+      skip = false;
       out.push({ op: ch });
       if ((ch === "&" || ch === "|") && text[i + 1] === ch) i++;
     } else {
@@ -320,6 +338,10 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
       const at = name === "eval" ? 0 : ws.findIndex((w, i) => i > 0 && /^-[a-z]*c$/.test(w));
       const script = name === "eval" ? ws.slice(1).join(" ") : at > 0 ? ws[at + 1] : null;
       if (script) found.push(...gitWrites(script, here, depth + 1, keep));
+      return;
+    }
+    if (keep && (name === "eval" || /^(ba|da|z|k)?sh$/.test(name)) && /\bgh\b/i.test(ws.join(" "))) {
+      found.push({ what: "open", open: true, deep: true }); // a script nested deeper than this check reads, naming gh
       return;
     }
     // A GitHub call through the gh command line: kept with its folder, for the merge and write rules (ghAction).
@@ -596,14 +618,7 @@ function kindOf(tail, method) {
  * { kind, repo, pullNumber, sha, approves, text } with `unknown` (a reason) or `unclear` (true) when it can't be read for sure.
  */
 function ghAction(call) {
-  // Redirects standing as their own words (`> out.json`, `2>&1`, `2>/dev/null`) are no words of the call.
-  const words = [];
-  for (let i = 0; i < call.args.length; i++) {
-    const m = /^(\d*(>>?|<)&?|&>>?)(.*)$/.exec(call.args[i]);
-    if (!m) words.push(call.args[i]);
-    else if (!m[3]) i++; // its target is the next word
-  }
-  const [group, ...args] = words;
+  const [group, ...args] = call.args;
   // gh also takes a command's options before the command itself (`gh -R owner/repo pr merge 3`, `gh -X PUT api ...`): not read here, so refused.
   if (group !== undefined && vague(group)) return { text: "gh", unknown: "its command can't be read" };
   if (`${group ?? ""}`.startsWith("-") && !/^(--help|-h|--version)$/.test(group)) return { text: "gh", unknown: "its options come before its command; write them after `gh api` or `gh pr <subcommand>`" };
@@ -683,6 +698,8 @@ async function ghGate(cmd, cwd, transcript) {
   const mine = originRepo();
   // Read with command substitutions kept in their words, so a call that holds one is still judged whole.
   const calls = gitWrites(cmd, { path: base }, 0, true);
+  if (calls.some((w) => w.deep))
+    block("Blocked: this command names gh inside commands nested deeper than this check reads, so it can't tell which GitHub calls it makes. Write the GitHub call as its own command, then run it again.");
   if (calls.some((w) => w.open))
     block("Blocked: this command names gh and holds a quote or a command substitution that never closes, so this check can't read which GitHub calls it makes. Close it, or write the GitHub call as its own command, then run it again.");
   for (const call of calls.filter((w) => w.what === "gh")) {

@@ -2871,8 +2871,18 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge > out.json 2>&1",
     "gh pr merge 5 2>/dev/null -R ildruido/app-studio",
     "(true)#<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
-    "x=$(echo $(echo $(echo $(gh pr merge 5 -R ildruido/app-studio))))",
-    'cat <<E"OF"\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio',
+    // A quoted value that starts with < or > is text, not a redirect; a real redirect is no word of the call, wherever it stands.
+    "gh pr review 5 --comment --body '> Re: your note' -R ildruido/app-studio",
+    'gh pr review 5 --approve -b "<details>tested</details>" --repo ildruido/app-studio',
+    'gh pr merge 5 --auto --squash --body "> Closes #5" -R ildruido/app-studio',
+    "gh pr review 5 -R ildruido/app-studio --approve>/dev/null",
+    "gh pr review 5 --approve >| out.txt -R ildruido/app-studio",
+    "gh api <<< x -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    // A shell that reads a here-document: behind a prefix word, or inside a command substitution.
+    "cat > a.md <<EOF\n  EOF\nIt's x\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nIt's y\nEOF",
+    "sudo sh <<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "out=$(bash <<'EOF'\ngh pr merge 5 -R ildruido/app-studio --squash\nEOF\n)",
+    "if true; then bash <<'EOF'\ngh pr merge 5 -R ildruido/app-studio\nEOF\nfi",
     "cat > a.md <<EOF\nBuilt $(date), it's ok\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nBuilt $(date), it's ok\nEOF",
     'gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nChecked at $(date -u), it\'s green\nEOF\n)" && gh pr merge 5 -R ildruido/app-studio --squash && gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nMerged at $(date -u), it\'s done\nEOF\n)"',
     'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
@@ -2897,7 +2907,18 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
   ]) {
     const out = ghBash(command);
     assert.equal(out.status, 2, command);
-    assert.match(out.stderr, /nobody changes app-studio from an app Project|can't be read|only the shell can expand|never closes/, command);
+    assert.match(out.stderr, /nobody changes app-studio from an app Project/, command);
+  }
+  // Forms this check can't read for sure are refused with that reason, never passed.
+  for (const command of [
+    "x=$(echo $(echo $(echo $(gh pr merge 5 -R ildruido/app-studio))))",
+    "x=$(echo $(echo $(sh -c 'gh pr merge 5 -R ildruido/app-studio')))",
+    'cat <<E"OF"\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio',
+    "echo $((1<<3))\ngh pr merge 5 -R ildruido/app-studio --squash",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /never closes|nested deeper than this check reads/, command);
   }
   for (const command of [
     "gh pr create --title t --body-file - <<'PR-BODY'\nIt's done.\nPR-BODY",
@@ -3007,6 +3028,9 @@ test("gh route: owner-merged repos refuse merge, auto-merge and approval; a comm
     "gh api repos/o/other/merges -f base=main -f head=x",
     "gh pr merge 3 -R ildruido/content --squash",
     "gh pr review 3 -R ildruido/content -a",
+    "gh pr review 3 --approve --body '> LGTM' -R ildruido/content",
+    "gh pr review 3 --approve --body '<!-- bot -->' -R ildruido/content",
+    "gh pr review 3 -R ildruido/content --approve&>/dev/null",
     "gh pr -R ildruido/content merge 3",
     "gh api -X PATCH repos/ildruido/content/git/refs/heads/main -f sha=abc",
   ]) {
@@ -3022,6 +3046,8 @@ test("gh route: owner-merged repos refuse merge, auto-merge and approval; a comm
   for (const command of [
     "gh api repos/ildruido/content/pulls/3/reviews -f event=COMMENT -f body=looks-fine",
     "gh pr review 3 -R ildruido/content --comment -b note",
+    "gh pr comment 3 -R ildruido/content --body '> quoted'",
+    "gh pr list -R ildruido/content --json number>prs.txt",
     "gh api repos/ildruido/content/pulls/3/comments -f body=x",
     "gh api repos/ildruido/content/pulls/3",
   ]) {
