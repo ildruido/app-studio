@@ -2864,6 +2864,15 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "cat > a.md <<EOF\nUse `don't` here\nEOF\ngh pr merge 5 -R ildruido/app-studio",
     'x="$(cat <<EOF\nTested $(echo "it\'s ok")\nEOF\n)"\ngh pr merge 5 -R ildruido/app-studio',
     "cat <<EOF\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio",
+    "cat > notes.md <<RELEASE-NOTES\nAdded x\nRELEASE-NOTES\ngh pr merge 5 -R ildruido/app-studio --squash",
+    "cat > notes.md <<'END_NOTES.'\nAdded x\nEND_NOTES.\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge -f merge_method=squash",
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge>/dev/null",
+    "gh pr merge 5 -R ildruido/app-studio>/dev/null",
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge > out.json 2>&1",
+    "gh pr merge 5 2>/dev/null -R ildruido/app-studio",
+    "(true)#<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "x=$(echo $(echo $(echo $(gh pr merge 5 -R ildruido/app-studio))))",
+    'cat <<E"OF"\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio',
     "cat > a.md <<EOF\nBuilt $(date), it's ok\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nBuilt $(date), it's ok\nEOF",
     'gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nChecked at $(date -u), it\'s green\nEOF\n)" && gh pr merge 5 -R ildruido/app-studio --squash && gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nMerged at $(date -u), it\'s done\nEOF\n)"',
     'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
@@ -2888,9 +2897,13 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
   ]) {
     const out = ghBash(command);
     assert.equal(out.status, 2, command);
-    assert.match(out.stderr, /nobody changes app-studio from an app Project/, command);
+    assert.match(out.stderr, /nobody changes app-studio from an app Project|can't be read|only the shell can expand|never closes/, command);
   }
   for (const command of [
+    "gh pr create --title t --body-file - <<'PR-BODY'\nIt's done.\nPR-BODY",
+    "gh pr create --title \"docs: name the source (source of truth)\" --body-file - <<'EOF'\nIt's done.\nEOF",
+    "gh api repos/ildruido/app-studio/pulls/5 > pr.json 2>&1",
+    "gh api repos/ildruido/app-studio/issues/5/comments -f body=x >/dev/null 2>&1",
     "gh api repos/ildruido/app-studio/pulls/5",
     "gh api repos/ildruido/app-studio/commits/abc1234/check-runs",
     "gh api repos/ildruido/app-studio/issues -f title=idea -f body=text",
