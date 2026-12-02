@@ -60,9 +60,13 @@ const isUrl = (word) => /^(\w+:\/\/|[\w.-]+@[\w.-]+:)/.test(word);
 function shellTokens(command, subs = null) {
   // A here-document's body is text for the command, not commands: drop it, keep the rest of its first line.
   // Unless a shell reads it (`bash <<EOF`, `cat <<EOF | sh`): then the body is commands, and it stays.
-  const text = command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, _q, _word, rest, at) => {
+  // Under an unquoted word the shell still runs the body's command substitutions: those stay, from each one to the end of its line.
+  const text = command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, q, _word, rest, at) => {
     const line = command.slice(command.lastIndexOf("\n", at) + 1, at) + rest;
-    return /(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/.test(line) ? all : rest;
+    if (/(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/.test(line)) return all;
+    const body = all.slice(all.indexOf("\n") + 1, all.lastIndexOf("\n"));
+    const run = q ? [] : body.split("\n").map((l) => /\$\(|`/.exec(l)).filter(Boolean).map((m) => m.input.slice(m.index));
+    return [rest, ...run].join("\n");
   });
   const out = [];
   let word = null;
@@ -74,18 +78,25 @@ function shellTokens(command, subs = null) {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (subs && quote !== "'" && ((ch === "$" && text[i + 1] === "(") || ch === "`")) {
+      // The end of the substitution: quotes and backslashes inside it are read, so a `)` in a quoted string does not end it.
       let end = i + 1;
-      if (ch === "`") {
-        end = text.indexOf("`", i + 1);
-        if (end < 0) end = text.length;
-        subs.push(text.slice(i + 1, end));
-      } else {
-        for (let open = 0; end < text.length; end++) {
-          if (text[end] === "(") open++;
-          else if (text[end] === ")" && --open === 0) break;
-        }
-        subs.push(text.slice(i + 2, end));
+      let inner = null;
+      for (let open = 0; end < text.length; end++) {
+        const c = text[end];
+        if (inner === "'") {
+          if (c === "'") inner = null;
+        } else if (c === "\\") end++;
+        else if (inner === '"') {
+          if (c === '"') inner = null;
+        } else if (ch === "`") {
+          if (c === "`") break;
+          if (c === "'" || c === '"') inner = c;
+        } else if (c === "'" || c === '"') inner = c;
+        else if (c === "(") open++;
+        else if (c === ")" && --open === 0) break;
       }
+      if (end >= text.length) subs.open = true; // it never closed: the command can't be read for sure
+      subs.push(text.slice(i + (ch === "`" ? 1 : 2), end));
       word = (word ?? "") + "$(...)";
       i = end;
       continue;
@@ -128,6 +139,7 @@ function shellTokens(command, subs = null) {
     }
   }
   end();
+  if (subs && quote) subs.open = true; // a quote never closed
   return out;
 }
 
@@ -196,7 +208,7 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
       return;
     }
     // A GitHub call through the gh command line: kept with its folder, for the merge and write rules (ghAction).
-    const h = ws.findIndex((w) => /(^|[\\/])gh(\.exe)?$/.test(w));
+    const h = ws.findIndex((w) => /(^|[\\/])gh(\.exe)?$/i.test(w));
     if (h >= 0) found.push({ what: "gh", dir: from, args: ws.slice(h + 1), ghRepo });
     const g = ws.findIndex((w) => /(^|[\\/])git(\.exe)?$/.test(w));
     if (g < 0) return;
@@ -237,6 +249,7 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
   flush();
   // The commands inside command substitutions, each read whole as well.
   if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true));
+  if (subs?.open || found.some((f) => f.open)) found.push({ what: "open", open: true });
   return found;
 }
 
@@ -253,7 +266,7 @@ function bashTouchesHarness(cmd, cwd) {
     const r = res.status === 0 ? repoOf(res.stdout) : null;
     return r && isHarnessRepo(r.owner, r.repo) ? `${r.owner}/${r.repo}` : null;
   };
-  const writes = gitWrites(cmd, { path: base }).filter((w) => w.what !== "gh");
+  const writes = gitWrites(cmd, { path: base }).filter((w) => w.what === "commit" || w.what === "push");
   // Nothing readable as a git command (it is hidden in a quoted string, say): judge the hook's own folder and any URL, as before.
   if (!writes.length) {
     const url = /github\.com[/:]([^/\s]+)\/app-studio(\.git)?(\s|$|["'])/i.exec(cmd);
@@ -466,6 +479,8 @@ function kindOf(tail, method) {
  */
 function ghAction(call) {
   const [group, ...args] = call.args;
+  // gh also takes a command's options before the command itself (`gh -R owner/repo pr merge 3`, `gh -X PUT api ...`): not read here, so refused.
+  if (`${group ?? ""}`.startsWith("-") && !/^(--help|-h|--version)$/.test(group)) return { text: "gh", unknown: "its options come before its command; write them after `gh api` or `gh pr <subcommand>`" };
   if (group === "pr") {
     // Options may come before the subcommand (`gh pr -R owner/repo merge 3`).
     const parsed = ghOptions(args, GH_PR_VALUED);
@@ -474,6 +489,8 @@ function ghAction(call) {
     const rest = parsed.rest.slice(1);
     if (sub !== undefined && vague(sub)) return { text: "gh pr", unknown: "its subcommand can't be read" };
     if (sub !== "merge" && sub !== "review") return null;
+    // One word at most names the PR: a further word the check can't read may expand to options.
+    if (rest.length > 1 && rest.some(vague)) return { text: `gh pr ${sub}`, unknown: "a variable or command substitution stands where its options may be" };
     const has = (...names) => opts.some(([n]) => names.includes(n));
     const value = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => v).pop();
     if (sub === "merge" && has("--disable-auto")) return null;
@@ -497,6 +514,8 @@ function ghAction(call) {
   const named = values("-X", "--method").pop();
   // gh's own default: POST when the call carries fields or a body, GET otherwise.
   const method = named === undefined ? (fields.length || input ? "POST" : "GET") : vague(named) ? null : named.toUpperCase();
+  // gh api takes one word, the path: a second one, or a bare command substitution, may expand to options (`$(echo -X PUT)`).
+  if ((rest.length > 1 && rest.some(vague)) || rest.some((w) => w.startsWith("$(...)"))) return { text: "gh api", unknown: "a variable or command substitution stands where its options may be" };
   if (method === "GET" || method === "HEAD" || rest[0] === undefined) return null;
   const path = rest[0].replace(/^https?:\/\/[^/]+\/(api\/v3\/)?/i, "").replace(/^\/(?!\/)/, "").replace(/[?#].*$/, "");
   const text = `gh api ${method ?? "(a method this check can't read)"} ${path}`;
@@ -533,11 +552,14 @@ function ghAction(call) {
 
 /** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
 async function ghGate(cmd, cwd, transcript) {
-  if (typeof cmd !== "string" || !/\bgh(\.exe)?\b/.test(cmd)) return;
+  if (typeof cmd !== "string" || !/\bgh(\.exe)?\b/i.test(cmd)) return;
   const base = resolve(typeof cwd === "string" && cwd ? cwd : root);
   const mine = originRepo();
   // Read with command substitutions kept in their words, so a call that holds one is still judged whole.
-  for (const call of gitWrites(cmd, { path: base }, 0, true).filter((w) => w.what === "gh")) {
+  const calls = gitWrites(cmd, { path: base }, 0, true);
+  if (calls.some((w) => w.open))
+    block("Blocked: this command names gh and holds a quote or a command substitution that never closes, so this check can't read which GitHub calls it makes. Close it, or write the GitHub call as its own command, then run it again.");
+  for (const call of calls.filter((w) => w.what === "gh")) {
     const a = ghAction(call);
     if (!a) continue;
     const undetermined = (why) =>
@@ -573,6 +595,7 @@ function mergeVerdict(transcript, pr, route) {
     const read = m[3].toLowerCase();
     return sameRepo(m[1], m[2]) && (read.startsWith(sha) || sha.startsWith(read));
   };
+  if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
   const uses = new Map();
   let lastPush = -1;
   let lastRead = null;

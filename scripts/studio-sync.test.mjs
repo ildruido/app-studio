@@ -2847,6 +2847,12 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "gh api repos/ildruido/app-studio/merges -f base=main -f head=x",
     "gh pr merge 5 --squash -R ildruido/app-studio",
     "gh pr -R ildruido/app-studio merge 5 --squash",
+    "GH pr merge 5 -R ildruido/app-studio",
+    "cat <<EOF\n$(gh pr merge 5 -R ildruido/app-studio)\nEOF",
+    "cat <<-EOF\n\tdone: `gh pr merge 5 -R ildruido/app-studio`\n\tEOF",
+    "b=$(printf 'a)b'); gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
+    "x=`echo '\\`'`; gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
     "gh pr --repo=ildruido/app-studio review 5 --approve",
     "gh api -X PUT repos/ildruido/app-studio.git/pulls/5/merge",
     "gh api -X PUT REPOS/ildruido/App-Studio/PULLS/5/MERGE",
@@ -2919,6 +2925,14 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
   refused("gh api -X PUT repos/ildruido/my-app/pulls/$X", /only the shell can expand/);
   refused("gh api -X PUT repos/ildruido/my-app/git/$X", /only the shell can expand/);
   refused("gh pr $WHAT 5 -R ildruido/my-app", /subcommand can't be read/);
+  // Options before the command, or hidden in a word only the shell can expand, are not guessed at.
+  for (const command of ["gh -R ildruido/app-studio pr merge 3", "gh -R ildruido/my-app pr review 3 --approve", "gh -X PUT api repos/ildruido/my-app/pulls/3/merge", "gh --method=PUT api repos/ildruido/my-app/contents/a.md"])
+    refused(command, /options come before its command/);
+  for (const command of ["gh api $(echo -X PUT) repos/ildruido/my-app/pulls/3/merge", "gh api repos/ildruido/my-app/pulls/3/reviews $(echo -f event=APPROVE)", "gh pr review 3 -R ildruido/my-app $(echo --approve)", "gh pr merge 3 --auto $OPTS", "gh api $(echo -X PUT repos/ildruido/my-app/pulls/3/merge)"])
+    refused(command, /where its options may be/);
+  const open = ghBash("gh api -X PUT repos/ildruido/app-studio/pulls/5/merge 'oops");
+  assert.equal(open.status, 2);
+  assert.match(open.stderr, /never closes/);
   // GitHub reads these as the plain path, so they are refused, not judged.
   for (const path of ["repos/ildruido/my-app/./pulls/3/merge", "repos/ildruido/my-app/pulls/3/%6Derge", "repos/ildruido/my-app/pulls%2F3%2Fmerge", "repos//ildruido/my-app/pulls/3/merge", "repos/ildruido/app%2Dstudio/pulls/3/merge", "repos/ildruido/my-app/pulls/3/merge/", "repos/ildruido/x/../my-app/pulls/3/merge", "%72epos/ildruido/my-app/pulls/3/merge"])
     refused(`gh api -X PUT ${path}`, /not written plainly/);
@@ -3019,6 +3033,13 @@ test("gh route: merging this app's PR needs the commit named, its checks read af
     return ghBash(command, { transcript_path: transcript });
   };
 
+  // No transcript to read: refused on both routes, never a crash (a hook that exits 1 would let the merge through).
+  for (const transcript_path of [undefined, join(tmp, "missing.jsonl")]) {
+    for (const res of [ghBash(mergeCall, { transcript_path }), runHook("merge", { tool_name: "mcp__github__merge_pull_request", tool_input: { owner: "ildruido", repo: "my-app", pullNumber: 7 }, transcript_path })]) {
+      assert.equal(res.status, 2, res.stderr);
+      assert.match(res.stderr, /transcript can't be read/);
+    }
+  }
   let out = merge("gh api -X PUT repos/ildruido/my-app/pulls/7/merge -f merge_method=squash");
   assert.equal(out.status, 2);
   assert.match(out.stderr, /does not name the commit it merges/);
