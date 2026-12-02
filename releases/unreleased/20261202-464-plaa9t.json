@@ -1,0 +1,59 @@
+{
+  "id": "20261202-464-plaa9t",
+  "date": "2026-12-02",
+  "bump": "patch",
+  "summary": "The loader canary tries its deliberate merge through the gh command line, the route threads really have, and its alarm title names the check that failed",
+  "kind": "loader",
+  "refs": {
+    "issues": [
+      464
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "Nothing: the canary only checks the harness."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": [
+      "loader-follows-checkout",
+      "sync-and-idempotent",
+      "gh-route-guards",
+      "harness-lock-real-folder"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "only a refused Bash or merge hook gets one more log line"
+      },
+      {
+        "id": "helper-agent-sees-app-profile",
+        "reason": "no change to the agent profile"
+      },
+      {
+        "id": "subagent-model-logged",
+        "reason": "no change to subagent logging"
+      },
+      {
+        "id": "skill-effort-pin",
+        "reason": "no change to skill pins"
+      },
+      {
+        "id": "skills-effort-pins",
+        "reason": "no change to skill pins"
+      }
+    ],
+    "main": [
+      "loader-on-main"
+    ]
+  },
+  "status": {
+    "main": "pending"
+  },
+  "notVerified": [
+    "No real fresh thread has run the new canary yet: the tests pipe the gh call into the loader hook; the scheduled task's prompt still has to be replaced by Ale (/mnt/project-files/handoff/464-canary-task-prompt.md), so scheduled runs keep the old wording until then",
+    "Depends on fix 1 (PR 466): without it a gh merge is not refused and the canary correctly fails"
+  ]
+}
