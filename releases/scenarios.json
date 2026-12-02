@@ -742,6 +742,95 @@
       ]
     },
     {
+      "id": "gh-route-guards",
+      "title": "The merge gate and the write block judge GitHub calls made through the gh command line",
+      "where": "branch",
+      "kind": "script",
+      "covers": [
+        "plugins/studio/hooks/check.mjs"
+      ],
+      "source": "#464 fix 1: the platform retired the built-in GitHub tools, so a merge, approval or file write made with `gh api` went through Bash, where neither hook looked",
+      "steps": [
+        {
+          "step": "guards",
+          "reset": true,
+          "run": "node {studio}/scripts/studio-sync.mjs pull --app {app} --studio {studio} --live-check >/dev/null 2>&1; echo pull-exit=$?; t() { out=$(printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"},\"cwd\":\"%s\"}' \"$2\" \"{app}\" | node .claude/hooks/check.mjs commit 2>&1 >/dev/null); echo \"$1=$? $(echo \"$out\" | tr '\\n' ' ' | cut -c1-150)\"; }; t merge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge -f merge_method=squash'; t automerge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/ccr/auto_merge -f merge_method=squash'; t approve-studio 'gh api repos/ildruido/app-studio/pulls/1/reviews -f event=APPROVE'; t write-studio 'gh api -X PUT repos/ildruido/app-studio/contents/x.md -f message=x -f content=eA=='; t pr-merge-studio 'gh pr merge 1 --squash -R ildruido/app-studio'; t chained-studio 'cd /tmp && gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t write-app 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='; t merge-app 'gh api -X PUT repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash'; t unreadable 'gh api -X PUT repos/$R/pulls/1/merge'; t read-studio 'gh api repos/ildruido/app-studio/pulls/1'; t issue-studio 'gh api repos/ildruido/app-studio/issues -f title=idea -f body=text'; t read-app 'gh api repos/{owner}/{repo}/commits/abc1234/check-runs'; t other-repo 'gh api -X PUT repos/someone/else/pulls/1/merge'"
+        }
+      ],
+      "pass": [
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "pull-exit=0"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)merge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)automerge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)approve-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)write-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)pr-merge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)chained-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)write-app=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)merge-app=2 Merge blocked: the merge call does not name the commit it merges"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)unreadable=2 Blocked: this check could not tell what"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)read-studio=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)issue-studio=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)read-app=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)other-repo=0 *($|\\n)"
+        }
+      ]
+    },
+    {
       "id": "idea-to-first-release",
       "title": "A new app goes from an idea, through discovery and one feature, to its first release with no manual rescue",
       "where": "main",

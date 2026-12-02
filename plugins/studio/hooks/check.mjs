@@ -2,7 +2,11 @@
 //   node .claude/hooks/check.mjs lint  -> PostToolUse: ESLint the file that was just edited
 //   node .claude/hooks/check.mjs test  -> Stop: ESLint the TS/JS files changed since the last push (however they were
 //                                          edited, also by shell commands), then run the unit tests before the turn ends
-//   node .claude/hooks/check.mjs commit -> PreToolUse (Bash): run the harness health check before a git commit
+//   node .claude/hooks/check.mjs commit -> PreToolUse (Bash): run the harness health check before a git commit.
+//                                          Also judges every GitHub call the command makes through the gh command line
+//                                          (`gh api` with a method and a path, `gh pr merge`, `gh pr review`): a merge,
+//                                          switching on auto-merge, a review and a file write get the same rules as the
+//                                          merge and write modes below. A gh call whose target can't be read is refused.
 //   node .claude/hooks/check.mjs merge  -> PreToolUse (GitHub merge tool): block a merge of this app's PR unless its
 //                                          checks were read after the last push and all finished green
 //                                          Also blocks it without a passing review and QA result for HEAD (verdict.mjs).
@@ -132,14 +136,17 @@ function gitWrites(cmd, start, depth = 0) {
   const pushed = []; // folders left with pushd, for popd
   const added = {}; // remotes this same command line adds or re-points (`git remote add|set-url <name> <url>`), not yet in the config
   let exported = null; // GIT_DIR set for the commands that follow (`export GIT_DIR=...`, or an assignment on its own)
+  let exportedRepo = null; // GH_REPO set the same way: the repository gh uses for `{owner}/{repo}` and `gh pr`
   let words = [];
   const flush = () => {
     let ws = words;
     words = [];
     let gitDir = exported;
+    let ghRepo = exportedRepo;
     let from = here;
     while (ws.length && (PREFIX_WORDS.has(ws[0]) || /^[A-Za-z_]\w*=/.test(ws[0]))) {
       if (ws[0].startsWith("GIT_DIR=")) gitDir = folderFrom(here, ws[0].slice(8));
+      if (ws[0].startsWith("GH_REPO=")) ghRepo = ws[0].slice(8);
       if (ws[0] === "env" && /^(-C|--chdir)$/.test(ws[1] ?? "")) from = folderFrom(here, ws[2]);
       else if (ws[0] === "env" && ws[1]?.startsWith("--chdir=")) from = folderFrom(here, ws[1].slice(8));
       ws = ws.slice(1);
@@ -147,6 +154,7 @@ function gitWrites(cmd, start, depth = 0) {
     }
     if (!ws.length) {
       exported = gitDir;
+      exportedRepo = ghRepo;
       return;
     }
     const name = ws[0].split(/[\\/]/).pop();
@@ -166,6 +174,9 @@ function gitWrites(cmd, start, depth = 0) {
       if (script) found.push(...gitWrites(script, here, depth + 1));
       return;
     }
+    // A GitHub call through the gh command line: kept with its folder, for the merge and write rules (ghAction).
+    const h = ws.findIndex((w) => /(^|[\\/])gh(\.exe)?$/.test(w));
+    if (h >= 0) found.push({ what: "gh", dir: from, args: ws.slice(h + 1), ghRepo });
     const g = ws.findIndex((w) => /(^|[\\/])git(\.exe)?$/.test(w));
     if (g < 0) return;
     let dir = from;
@@ -213,7 +224,7 @@ function bashTouchesHarness(cmd, cwd) {
     const r = res.status === 0 ? repoOf(res.stdout) : null;
     return r && isHarnessRepo(r.owner, r.repo) ? `${r.owner}/${r.repo}` : null;
   };
-  const writes = gitWrites(cmd, { path: base });
+  const writes = gitWrites(cmd, { path: base }).filter((w) => w.what !== "gh");
   // Nothing readable as a git command (it is hidden in a quoted string, say): judge the hook's own folder and any URL, as before.
   if (!writes.length) {
     const url = /github\.com[/:]([^/\s]+)\/app-studio(\.git)?(\s|$|["'])/i.exec(cmd);
@@ -245,27 +256,6 @@ function bashTouchesHarness(cmd, cwd) {
   return null;
 }
 
-if (mode === "commit") {
-  const judged = bashTouchesHarness(input.tool_input?.command, input.cwd);
-  if (judged) {
-    process.stderr.write(`${HARNESS_MSG}\nJudged: ${judged}.\n`);
-    process.exit(2);
-  }
-  // Needs no dependencies: the health check uses Node built-ins only.
-  if (!isCommit(input.tool_input?.command)) process.exit(0);
-  const sync = join(root, ".claude", "studio", "studio-sync.mjs");
-  const res = existsSync(sync)
-    ? spawnSync(process.execPath, [sync, "health"], { cwd: root, encoding: "utf8" })
-    : { status: 1, stdout: `${relative(root, sync)} is missing.` };
-  if (res.status !== 0) {
-    process.stderr.write(
-      `Commit blocked: the harness isn't healthy. Fix this first (the harness-sync skill helps), then commit again:\n${`${res.stdout ?? ""}${res.stderr ?? ""}`.trim()}\n`,
-    );
-    process.exit(2);
-  }
-  process.exit(0);
-}
-
 /** "owner/repo" of this app's origin remote, lower case, or null. */
 function originRepo() {
   const res = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf8" });
@@ -282,12 +272,8 @@ const block = (msg) => {
 };
 
 if (mode === "write") {
-  if (isHarnessRepo(input.tool_input?.owner, input.tool_input?.repo) && !(originRepo() ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
-  if (!targetsThisApp(input.tool_input)) process.exit(0);
-  block(
-    "Blocked: don't write files to this app's repo through the GitHub API, because that skips the harness health check. " +
-      "Edit the local clone, commit with git (the pre-commit check runs) and push.",
-  );
+  await githubRules({ kind: "write", owner: input.tool_input?.owner, repo: input.tool_input?.repo });
+  process.exit(0);
 }
 
 /** Repos from the App profile's "Owner-merged repos" row (`owner/repo`, comma-separated; `none` or empty means none), lower case. */
@@ -309,37 +295,234 @@ function ownerMergedRepos() {
   return [];
 }
 
-if (mode === "merge") {
-  const pr = input.tool_input ?? {};
+/**
+ * The merge and write rules, for one GitHub action whichever way it is made (a GitHub tool, or the gh command line).
+ * kind: "merge" | "merges" (the branch-merge endpoint) | "automerge" | "review" | "write". Blocks (exit 2) or returns.
+ */
+async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route, transcript }) {
+  const mine = originRepo();
+  const key = `${owner}/${repo}`.toLowerCase();
+  if (isHarnessRepo(owner, repo) && !(mine ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
+  const here = Boolean(mine && owner && repo && key === mine);
+  if (kind === "write") {
+    if (here)
+      block(
+        "Blocked: don't write files to this app's repo through the GitHub API, because that skips the harness health check. " +
+          "Edit the local clone, commit with git (the pre-commit check runs) and push.",
+      );
+    return;
+  }
   // Owner-merged repos: Claude never merges, switches on auto-merge or approves there, whatever the checks say.
-  const tool = String(input.tool_name ?? "");
-  if (isHarnessRepo(pr.owner, pr.repo) && !(originRepo() ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
-  const approves = /pull_request_review_write$/.test(tool) && /approve/i.test(`${pr.event ?? ""}`);
-  const merges = /(merge_pull_request|enable_pr_auto_merge)$/.test(tool);
-  if ((approves || merges || !tool) && pr.owner && pr.repo && ownerMergedRepos().includes(`${pr.owner}/${pr.repo}`.toLowerCase()))
-    block(
-      `Blocked: only the App Creator merges in ${pr.owner}/${pr.repo} (App profile, Owner-merged repos). ` +
-        "Don't merge, switch on auto-merge or approve this PR; open it ready for review, tell the App Creator it waits for them, and stop.",
-    );
+  if (owner && repo && ownerMergedRepos().includes(key)) {
+    if (kind !== "review" || approves)
+      block(
+        `Blocked: only the App Creator merges in ${owner}/${repo} (App profile, Owner-merged repos). ` +
+          "Don't merge, switch on auto-merge or approve this PR; open it ready for review, tell the App Creator it waits for them, and stop.",
+      );
+    if (approves === null)
+      block(
+        `Blocked: this check could not tell whether this review approves a PR in ${owner}/${repo}, where only the App Creator approves (App profile, Owner-merged repos). ` +
+          "Pass the review's event literally in the command (`-f event=COMMENT`), not in a file or a variable.",
+      );
+  }
   // Both gates below are only for merging this app's own PRs. Switching on auto-merge needs the review and QA
   // results too (it is the usual way a PR merges); only a direct merge also needs the checks read first.
-  if (!/(merge_pull_request|enable_pr_auto_merge)$/.test(tool) && tool) process.exit(0);
-  if (!targetsThisApp(pr)) process.exit(0);
-  const verdict = /enable_pr_auto_merge$/.test(tool) ? "" : mergeVerdict(input.transcript_path, pr);
+  if (kind === "review" || !here) return;
+  if (kind === "merges")
+    block(`Merge blocked: merge this app's work through its pull request (\`gh api -X PUT repos/${owner}/${repo}/pulls/<number>/merge\`), so its checks and its review and QA results are judged.`);
+  const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha }, route);
   if (verdict) {
     block(
-      `Merge blocked: ${verdict}. Right before merging, read the PR's checks (the GitHub pull_request_read tool, method ` +
-        "get_check_runs) and merge only when every check has finished green: CI for code, Harness for Markdown, " +
-        ".claude/ and workflows. A PR may have one or both. Wait for running checks; fix red ones.",
+      `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
+        `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
+        "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and merge that same commit: " +
+        `\`gh api -X PUT repos/${owner}/${repo}/pulls/${/^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>"}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`,
     );
   }
   const results = (await import("./verdict.mjs")).verdictProblems(root);
   if (results.length) block(`Merge blocked: the review and QA results don't cover this commit.\n${results.map((r) => `- ${r}`).join("\n")}`);
+}
+
+if (mode === "merge") {
+  const pr = input.tool_input ?? {};
+  const tool = String(input.tool_name ?? "");
+  // No tool name (an old wiring): judged as a merge.
+  const kind = /pull_request_review_write$/.test(tool) ? "review" : /enable_pr_auto_merge$/.test(tool) ? "automerge" : /merge_pull_request$/.test(tool) || !tool ? "merge" : "review";
+  await githubRules({ kind, owner: pr.owner, repo: pr.repo, pullNumber: pr.pullNumber, approves: /pull_request_review_write$/.test(tool) && /approve/i.test(`${pr.event ?? ""}`), transcript: input.transcript_path });
   process.exit(0);
 }
 
+// ---- GitHub calls made through the gh command line (#464): threads without the GitHub tools reach GitHub only this way ----
+
+/** True for a word this check cannot read: missing, or holding something only the shell can expand. */
+const vague = (s) => typeof s !== "string" || s === "" || /[$`*]|^~/.test(s);
+
+/** Options and other words of a gh subcommand; `valued` lists the options that take a value. */
+function ghOptions(args, valued) {
+  const opts = [];
+  const rest = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      rest.push(...args.slice(i + 1));
+      break;
+    }
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const name = eq < 0 ? a : a.slice(0, eq);
+      opts.push([name, valued.includes(name) ? (eq < 0 ? args[++i] : a.slice(eq + 1)) : true]);
+    } else if (/^-[A-Za-z]/.test(a)) {
+      for (let j = 1; j < a.length; j++) {
+        if (valued.includes(`-${a[j]}`)) {
+          opts.push([`-${a[j]}`, a.slice(j + 1).replace(/^=/, "") || args[++i]]);
+          break;
+        }
+        opts.push([`-${a[j]}`, true]);
+      }
+    } else rest.push(a);
+  }
+  return { opts, rest };
+}
+
+/** { owner, repo } from `[host/]owner/repo`, or null. */
+const namedRepo = (text) => {
+  if (vague(text)) return null;
+  const parts = text.replace(/\.git$/, "").split("/").filter(Boolean);
+  return parts.length >= 2 ? { owner: parts.at(-2), repo: parts.at(-1) } : null;
+};
+
+/** The repository gh itself would use for a call that names none: GH_REPO, else the origin of the folder the call runs in. */
+function ghRepoHere(call) {
+  const named = call.ghRepo ?? process.env.GH_REPO;
+  if (named) return namedRepo(named);
+  if (call.dir.path === undefined) return null;
+  const res = spawnSync("git", ["-C", call.dir.path, "remote", "get-url", "origin"], { encoding: "utf8" });
+  return res.status === 0 ? repoOf(res.stdout) : null;
+}
+
+const GH_API_VALUED = ["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"];
+const GH_PR_VALUED = ["-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"];
+
+/** Which rule a write to this path (after the repository) falls under, or null. A word the check can't read counts as any word. */
+function kindOf(tail, method) {
+  const seg = (i, word) => i < tail.length && (tail[i] === word || vague(tail[i]));
+  if (seg(0, "pulls") && tail.length === 3 && seg(2, "merge")) return "merge";
+  if (tail.length === 1 && seg(0, "merges")) return "merges";
+  if (seg(0, "pulls") && tail.length === 4 && seg(2, "ccr") && seg(3, "auto_merge")) return method === "DELETE" ? null : "automerge";
+  if (seg(0, "pulls") && tail.length >= 3 && seg(2, "reviews")) return "review";
+  if (seg(0, "contents") && tail.length >= 2) return "write";
+  if (seg(0, "git") && tail.length >= 2 && (["blobs", "trees", "commits", "tags"].includes(tail[1]) || vague(tail[1]) || (tail[1] === "refs" && method !== "POST" && method !== "DELETE"))) return "write";
+  return null;
+}
+
+/**
+ * What one gh call does on GitHub, as far as the merge and write rules care: null (a read, or nothing they cover), or
+ * { kind, repo, pullNumber, sha, approves, text } with `unknown` (a reason) or `unclear` (true) when it can't be read for sure.
+ */
+function ghAction(call) {
+  const [group, ...args] = call.args;
+  if (group === "pr") {
+    const sub = args[0];
+    if (sub !== "merge" && sub !== "review") return null;
+    const { opts, rest } = ghOptions(args.slice(1), GH_PR_VALUED);
+    const has = (...names) => opts.some(([n]) => names.includes(n));
+    const value = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => v).pop();
+    if (sub === "merge" && has("--disable-auto")) return null;
+    const named = value("-R", "--repo");
+    const url = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
+    const repo = named !== undefined ? namedRepo(named) : url ? { owner: url[1], repo: url[2] } : ghRepoHere(call);
+    return {
+      kind: sub === "review" ? "review" : has("--auto") ? "automerge" : "merge",
+      repo,
+      pullNumber: url?.[3] ?? rest[0],
+      sha: value("--match-head-commit"),
+      approves: sub === "review" && has("-a", "--approve"),
+      text: `gh pr ${sub}`,
+    };
+  }
+  if (group !== "api") return null;
+  const { opts, rest } = ghOptions(args, GH_API_VALUED);
+  const values = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => `${v ?? ""}`);
+  const fields = values("-f", "--raw-field", "-F", "--field");
+  const input = values("--input").length > 0;
+  const named = values("-X", "--method").pop();
+  // gh's own default: POST when the call carries fields or a body, GET otherwise.
+  const method = named === undefined ? (fields.length || input ? "POST" : "GET") : vague(named) ? null : named.toUpperCase();
+  if (method === "GET" || method === "HEAD" || rest[0] === undefined) return null;
+  const path = rest[0].replace(/^https?:\/\/[^/]+\/(api\/v3\/)?/i, "").replace(/^\/+/, "").replace(/[?#].*$/, "");
+  const text = `gh api ${method ?? "(a method this check can't read)"} ${path}`;
+  const segs = path.split("/");
+  if (segs[0] === "graphql") {
+    const query = fields.find((f) => f.startsWith("query="))?.slice(6);
+    if (query !== undefined && !query.startsWith("@") && !/^\$\{?\w+\}?$/.test(query) && !/\bmutation\b/.test(query)) return null;
+    return { text, unknown: "a GraphQL call that may change something names no repository this check can read; use the REST path (`gh api -X <METHOD> repos/<owner>/<repo>/...`)" };
+  }
+  let repo = null;
+  let tail = null; // the path after the repository; null when even that can't be read
+  if (segs[0] === "repos" && segs.length >= 3) {
+    tail = segs.slice(3);
+    const holder = (s, name) => s === `{${name}}` || s === `:${name}`;
+    if (holder(segs[1], "owner") && holder(segs[2], "repo")) repo = ghRepoHere(call);
+    else if (!vague(segs[1]) && !vague(segs[2]) && !/[{}:]/.test(segs[1] + segs[2])) repo = { owner: segs[1], repo: segs[2] };
+  } else if (segs[0] === "repositories" && segs.length >= 2) tail = segs.slice(2);
+  else if (!vague(segs[0])) return null; // not a call on a repository
+  if (tail === null) return { text, unknown: "its path can't be read" };
+  // One variable right after `repos/` followed by a plain word (`repos/$R/pulls/5/merge`) holds owner and repository both: read the rest from there too.
+  const shifted = segs[0] === "repos" && vague(segs[1]) && !vague(segs[2]);
+  let kind = kindOf(tail, method);
+  if (!kind && shifted) {
+    tail = segs.slice(2);
+    kind = kindOf(tail, method);
+  }
+  if (!kind) return null;
+  const field = (name) => fields.filter((f) => f.startsWith(`${name}=`)).pop()?.slice(name.length + 1);
+  let approves = false;
+  if (kind === "review" && (tail.length === 3 || (tail.length === 5 && tail[4] === "events"))) {
+    const event = field("event");
+    approves = input ? null : event === undefined ? false : vague(event) || event.startsWith("@") ? null : /^approve$/i.test(event);
+  }
+  // The PR number may be a variable; every other part of the path has to be readable.
+  const unclear = method === null || tail.some((s, i) => vague(s) && !(i === 1 && tail[0] === "pulls"));
+  return { kind, repo, pullNumber: tail[0] === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear, text };
+}
+
+/** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
+async function ghGate(cmd, cwd, transcript) {
+  if (typeof cmd !== "string" || !/\bgh(\.exe)?\b/.test(cmd)) return;
+  const base = resolve(typeof cwd === "string" && cwd ? cwd : root);
+  const mine = originRepo();
+  for (const call of gitWrites(cmd, { path: base }).filter((w) => w.what === "gh")) {
+    const a = ghAction(call);
+    if (!a) continue;
+    const undetermined = (why) =>
+      block(
+        `Blocked: this check could not tell what \`${a.text}\` changes on GitHub (${why}), so it can't apply the merge and write rules. ` +
+          "Write the method, the owner, the repository and the path literally in the command (no variables, no command substitution), one GitHub call per command, then run it again.",
+      );
+    if (a.unknown) undetermined(a.unknown);
+    if (!a.repo) undetermined("the repository can't be read from the command or from the folder it runs in");
+    const key = `${a.repo.owner}/${a.repo.repo}`.toLowerCase();
+    // The rules cover three kinds of repository only: app-studio, the Owner-merged repos and this app's own.
+    const covered = (isHarnessRepo(a.repo.owner, a.repo.repo) && !(mine ?? "").endsWith("/app-studio")) || key === mine || ownerMergedRepos().includes(key);
+    if (!covered) continue;
+    if (a.unclear) undetermined("the method or the path holds something only the shell can expand");
+    await githubRules({ kind: a.kind, owner: a.repo.owner, repo: a.repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript });
+  }
+}
+
 /** Why the merge must wait, or "" when the latest check read (after the last push) is all green. */
-function mergeVerdict(transcript, pr) {
+function mergeVerdict(transcript, pr, route) {
+  // Through gh, checks belong to a commit, not to a PR number: the merge has to name the commit it merges.
+  const sha = /^[0-9a-f]{7,40}$/i.test(`${pr.sha ?? ""}`) ? `${pr.sha}`.toLowerCase() : null;
+  if (route === "gh" && !sha) return "the merge call does not name the commit it merges (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`), so its checks can't be matched to it";
+  const sameRepo = (owner, repo) => `${owner}/${repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
+  /** True when a Bash command reads the check runs of the commit being merged with `gh api`. */
+  const readsChecks = (command) => {
+    const m = /\bgh(?:\.exe)?\s+api\b[^\n;|&]*?\brepos\/([^/\s'"]+)\/([^/\s'"]+)\/commits\/([0-9a-f]{7,40})\/check-runs\b/i.exec(`${command ?? ""}`);
+    if (!m || !sha) return false;
+    const read = m[3].toLowerCase();
+    return (sameRepo(m[1], m[2]) || (m[1] === "{owner}" && m[2] === "{repo}")) && (read.startsWith(sha) || sha.startsWith(read));
+  };
   if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
   const uses = new Map();
   let lastPush = -1;
@@ -362,12 +545,13 @@ function mergeVerdict(transcript, pr) {
         } else if (b?.type === "tool_result") {
           const use = uses.get(b.tool_use_id);
           const inp = use?.input ?? {};
-          if (
+          const viaTool =
             /pull_request_read$/.test(use?.name ?? "") &&
             inp.method === "get_check_runs" &&
+            /^\d+$/.test(`${pr.pullNumber ?? ""}`) &&
             Number(inp.pullNumber) === Number(pr.pullNumber) &&
-            `${inp.owner}/${inp.repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase()
-          ) {
+            sameRepo(inp.owner, inp.repo);
+          if (viaTool || (use?.name === "Bash" && readsChecks(inp.command))) {
             const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c?.text ?? "").join("");
             lastRead = { i, text };
           }
@@ -380,7 +564,12 @@ function mergeVerdict(transcript, pr) {
   try {
     runs = JSON.parse(lastRead.text).check_runs;
   } catch {
-    return "the last read of the PR's checks couldn't be understood";
+    try {
+      // A shell result may carry other lines around the JSON.
+      runs = JSON.parse(lastRead.text.slice(lastRead.text.indexOf("{"), lastRead.text.lastIndexOf("}") + 1)).check_runs;
+    } catch {
+      return "the last read of the PR's checks couldn't be understood";
+    }
   }
   if (!Array.isArray(runs) || !runs.length) return "the PR has no checks yet (they may not have started)";
   // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's,
@@ -397,6 +586,28 @@ function mergeVerdict(transcript, pr) {
   if (red.length) return `checks not green: ${red.join(", ")}`;
   if (!runs.some((r) => r.conclusion === "success")) return "no check has passed yet (all were skipped)";
   return "";
+}
+
+if (mode === "commit") {
+  const judged = bashTouchesHarness(input.tool_input?.command, input.cwd);
+  if (judged) {
+    process.stderr.write(`${HARNESS_MSG}\nJudged: ${judged}.\n`);
+    process.exit(2);
+  }
+  await ghGate(input.tool_input?.command, input.cwd, input.transcript_path);
+  // Needs no dependencies: the health check uses Node built-ins only.
+  if (!isCommit(input.tool_input?.command)) process.exit(0);
+  const sync = join(root, ".claude", "studio", "studio-sync.mjs");
+  const res = existsSync(sync)
+    ? spawnSync(process.execPath, [sync, "health"], { cwd: root, encoding: "utf8" })
+    : { status: 1, stdout: `${relative(root, sync)} is missing.` };
+  if (res.status !== 0) {
+    process.stderr.write(
+      `Commit blocked: the harness isn't healthy. Fix this first (the harness-sync skill helps), then commit again:\n${`${res.stdout ?? ""}${res.stderr ?? ""}`.trim()}\n`,
+    );
+    process.exit(2);
+  }
+  process.exit(0);
 }
 
 // Dependencies not installed yet (fresh clone): nothing to check.
