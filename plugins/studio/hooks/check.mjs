@@ -53,6 +53,45 @@ const repoOf = (url) => {
 const isUrl = (word) => /^(\w+:\/\/|[\w.-]+@[\w.-]+:)/.test(word);
 
 /**
+ * Where the command substitution that starts at text[i] (`$(` or a backtick) ends: the index of its closing `)` or
+ * backtick, or text.length when it never closes. Quotes and backslashes inside it are read, so a `)` in a quoted string does not end it.
+ */
+function subEnd(text, i) {
+  const tick = text[i] === "`";
+  let end = i + 1;
+  let inner = null;
+  for (let open = 0; end < text.length; end++) {
+    const c = text[end];
+    if (inner === "'") {
+      if (c === "'") inner = null;
+    } else if (c === "\\") end++;
+    else if (inner === '"') {
+      if (c === '"') inner = null;
+    } else if (tick) {
+      if (c === "`") break;
+      if (c === "'" || c === '"') inner = c;
+    } else if (c === "'" || c === '"') inner = c;
+    else if (c === "(") open++;
+    else if (c === ")" && --open === 0) break;
+  }
+  return Math.min(end, text.length);
+}
+
+/** The command substitutions in a here-document body, each as its own text (`$(...)` or backticks); the words around them are text, never commands. */
+function bodySubs(body) {
+  const out = [];
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\") i++;
+    else if ((body[i] === "$" && body[i + 1] === "(") || body[i] === "`") {
+      const end = subEnd(body, i);
+      out.push(body.slice(i, end + 1));
+      i = end;
+    }
+  }
+  return out;
+}
+
+/**
  * Shell words and operators of a command line: quotes and backslashes are read, nothing is expanded or run.
  * With `subs` (an array), a command substitution does not end the command it sits in: it stays in its word as the
  * text `$(...)`, and its own command text is added to `subs` to be read separately.
@@ -60,13 +99,12 @@ const isUrl = (word) => /^(\w+:\/\/|[\w.-]+@[\w.-]+:)/.test(word);
 function shellTokens(command, subs = null) {
   // A here-document's body is text for the command, not commands: drop it, keep the rest of its first line.
   // Unless a shell reads it (`bash <<EOF`, `cat <<EOF | sh`): then the body is commands, and it stays.
-  // Under an unquoted word the shell still runs the body's command substitutions: those stay, from each one to the end of its line.
+  // Under an unquoted word the shell still runs the body's command substitutions: those stay, each on a line of its own.
   const text = command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, q, _word, rest, at) => {
     const line = command.slice(command.lastIndexOf("\n", at) + 1, at) + rest;
     if (/(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/.test(line)) return all;
     const body = all.slice(all.indexOf("\n") + 1, all.lastIndexOf("\n"));
-    const run = q ? [] : body.split("\n").map((l) => /\$\(|`/.exec(l)).filter(Boolean).map((m) => m.input.slice(m.index));
-    return [rest, ...run].join("\n");
+    return [rest, ...(q ? [] : bodySubs(body))].join("\n");
   });
   const out = [];
   let word = null;
@@ -78,23 +116,7 @@ function shellTokens(command, subs = null) {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (subs && quote !== "'" && ((ch === "$" && text[i + 1] === "(") || ch === "`")) {
-      // The end of the substitution: quotes and backslashes inside it are read, so a `)` in a quoted string does not end it.
-      let end = i + 1;
-      let inner = null;
-      for (let open = 0; end < text.length; end++) {
-        const c = text[end];
-        if (inner === "'") {
-          if (c === "'") inner = null;
-        } else if (c === "\\") end++;
-        else if (inner === '"') {
-          if (c === '"') inner = null;
-        } else if (ch === "`") {
-          if (c === "`") break;
-          if (c === "'" || c === '"') inner = c;
-        } else if (c === "'" || c === '"') inner = c;
-        else if (c === "(") open++;
-        else if (c === ")" && --open === 0) break;
-      }
+      const end = subEnd(text, i);
       if (end >= text.length) subs.open = true; // it never closed: the command can't be read for sure
       subs.push(text.slice(i + (ch === "`" ? 1 : 2), end));
       word = (word ?? "") + "$(...)";
@@ -480,6 +502,7 @@ function kindOf(tail, method) {
 function ghAction(call) {
   const [group, ...args] = call.args;
   // gh also takes a command's options before the command itself (`gh -R owner/repo pr merge 3`, `gh -X PUT api ...`): not read here, so refused.
+  if (group !== undefined && vague(group)) return { text: "gh", unknown: "its command can't be read" };
   if (`${group ?? ""}`.startsWith("-") && !/^(--help|-h|--version)$/.test(group)) return { text: "gh", unknown: "its options come before its command; write them after `gh api` or `gh pr <subcommand>`" };
   if (group === "pr") {
     // Options may come before the subcommand (`gh pr -R owner/repo merge 3`).

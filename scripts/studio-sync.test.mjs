@@ -1406,6 +1406,11 @@ test("an app thread can never change app-studio, with or without approval; issue
     assert.equal(out.status, 2, input.command);
     assert.match(out.stderr, /nobody changes app-studio/);
   }
+  for (const body of ["Built $(date), it's ok", "Uses `npm test`, it's green"]) {
+    const out = runHook("commit", { tool_name: "Bash", tool_input: { command: `cat > notes.md <<EOF\n${body}\nEOF\ncd ${clone} && git push` }, cwd: app });
+    assert.equal(out.status, 2, body);
+    assert.match(out.stderr, /nobody changes app-studio/, "text after a substitution in a here-document never hides the commands after it");
+  }
   const fine = runHook("commit", { tool_name: "Bash", tool_input: { command: "git push -u origin feat" }, cwd: app });
   assert.notEqual(fine.status, 2, "pushing the app itself is not blocked by this rule");
   assert.doesNotMatch(fine.stderr, /nobody changes app-studio/);
@@ -2851,6 +2856,8 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "cat <<EOF\n$(gh pr merge 5 -R ildruido/app-studio)\nEOF",
     "cat <<-EOF\n\tdone: `gh pr merge 5 -R ildruido/app-studio`\n\tEOF",
     "b=$(printf 'a)b'); gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    "cat > a.md <<EOF\nBuilt $(date), it's ok\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nBuilt $(date), it's ok\nEOF",
+    'gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nChecked at $(date -u), it\'s green\nEOF\n)" && gh pr merge 5 -R ildruido/app-studio --squash && gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nMerged at $(date -u), it\'s done\nEOF\n)"',
     'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
     "x=`echo '\\`'`; gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
     "gh pr --repo=ildruido/app-studio review 5 --approve",
@@ -2889,6 +2896,8 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "cat > notes.md <<'EOF'\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
     "gh api -X PATCH repos/ildruido/app-studio/issues/5 -f state=closed",
     "gh api repos/ildruido/app-studio/pulls/5 --jq '.head.sha'",
+    'gh pr comment 3 --body "$(cat <<EOF\nRan at $(date), it\'s green\nEOF\n)"',
+    "cat > notes.md <<EOF\nUses `npm test`, it's green; gh pr merge is not run here\nEOF",
   ]) {
     const out = ghBash(command);
     assert.equal(out.status, 0, `${command}\n${out.stderr}`);
@@ -2925,6 +2934,8 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
   refused("gh api -X PUT repos/ildruido/my-app/pulls/$X", /only the shell can expand/);
   refused("gh api -X PUT repos/ildruido/my-app/git/$X", /only the shell can expand/);
   refused("gh pr $WHAT 5 -R ildruido/my-app", /subcommand can't be read/);
+  refused("gh $(echo pr) merge 5 -R ildruido/my-app", /its command can't be read/);
+  refused('c=pr; gh "$c" merge 5 -R ildruido/my-app', /its command can't be read/);
   // Options before the command, or hidden in a word only the shell can expand, are not guessed at.
   for (const command of ["gh -R ildruido/app-studio pr merge 3", "gh -R ildruido/my-app pr review 3 --approve", "gh -X PUT api repos/ildruido/my-app/pulls/3/merge", "gh --method=PUT api repos/ildruido/my-app/contents/a.md"])
     refused(command, /options come before its command/);
