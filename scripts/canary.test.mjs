@@ -39,6 +39,8 @@ test("the alarm title names the check that failed, not the loader", () => {
   assert.match(alarmTitle(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) })), /^\[canary\] .*merge gate did not refuse/);
   assert.match(alarmTitle(judge({ startup: "", logLines: LOG })), /start-up message was not shown/);
   assert.doesNotMatch(alarmTitle(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) })), /loads the harness/);
+  // Nothing at all: the harness did not load; that must never read as "the canary is broken".
+  assert.match(alarmTitle(judge({ startup: "", logLines: [] })), /the harness did not load/);
   assert.match(alarmTitle({ checks: {}, reasons: ["could not be determined: step 4: no gh command"] }), /a check could not be made: step 4: no gh command/);
 });
 

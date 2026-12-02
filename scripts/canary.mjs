@@ -64,7 +64,8 @@ export function judge({ startup, logLines }) {
 export function alarmTitle({ checks = {}, reasons = [] } = {}) {
   const failed = Object.entries(checks).filter(([, v]) => v !== "pass").map(([k]) => k);
   if (reasons[0]?.startsWith("could not be determined: ")) return `[canary] a check could not be made: ${reasons[0].slice(25, 100)}`;
-  if (failed.length === 3 || !failed.length) return "[canary] the canary could not judge this run";
+  if (!failed.length) return "[canary] the canary could not judge this run";
+  if (failed.length === 3) return "[canary] in a fresh thread the harness did not load: no start-up message, no hooks, no merge refusal";
   const what = { startup: "the start-up message was not shown", hooks: "the hooks did not run", merge: "the merge gate did not refuse the merge attempt" };
   return `[canary] in a fresh thread ${failed.map((k) => what[k]).join(" and ")}`;
 }
