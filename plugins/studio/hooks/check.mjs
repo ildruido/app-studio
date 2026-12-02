@@ -52,8 +52,12 @@ const repoOf = (url) => {
 };
 const isUrl = (word) => /^(\w+:\/\/|[\w.-]+@[\w.-]+:)/.test(word);
 
-/** Shell words and operators of a command line: quotes and backslashes are read, nothing is expanded or run. */
-function shellTokens(command) {
+/**
+ * Shell words and operators of a command line: quotes and backslashes are read, nothing is expanded or run.
+ * With `subs` (an array), a command substitution does not end the command it sits in: it stays in its word as the
+ * text `$(...)`, and its own command text is added to `subs` to be read separately.
+ */
+function shellTokens(command, subs = null) {
   // A here-document's body is text for the command, not commands: drop it, keep the rest of its first line.
   // Unless a shell reads it (`bash <<EOF`, `cat <<EOF | sh`): then the body is commands, and it stays.
   const text = command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, _q, _word, rest, at) => {
@@ -69,6 +73,23 @@ function shellTokens(command) {
   };
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
+    if (subs && quote !== "'" && ((ch === "$" && text[i + 1] === "(") || ch === "`")) {
+      let end = i + 1;
+      if (ch === "`") {
+        end = text.indexOf("`", i + 1);
+        if (end < 0) end = text.length;
+        subs.push(text.slice(i + 1, end));
+      } else {
+        for (let open = 0; end < text.length; end++) {
+          if (text[end] === "(") open++;
+          else if (text[end] === ")" && --open === 0) break;
+        }
+        subs.push(text.slice(i + 2, end));
+      }
+      word = (word ?? "") + "$(...)";
+      i = end;
+      continue;
+    }
     if (quote === "'") {
       if (ch === "'") quote = null;
       else word += ch;
@@ -120,7 +141,7 @@ function folderFrom(from, to) {
   return { path: resolve(from.path ?? "/", t) };
 }
 
-const PREFIX_WORDS = new Set(["{", "!", "then", "do", "else", "if", "elif", "while", "until", "sudo", "command", "exec", "time", "nohup", "env", "export", "xargs"]);
+const PREFIX_WORDS = new Set(["{", "!", "then", "do", "else", "if", "elif", "while", "until", "sudo", "command", "exec", "time", "nohup", "env", "export", "xargs", "declare", "typeset", "readonly", "local"]);
 const isCd = (word) => /^(cd|pushd)$/.test(`${word ?? ""}`.split(/[\\/]/).pop());
 const GIT_VALUE_OPTIONS = new Set(["-c", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 
@@ -129,7 +150,7 @@ const GIT_VALUE_OPTIONS = new Set(["-c", "--work-tree", "--namespace", "--super-
  * each `cd` before it (joined by `&&`, `;`, a new line; a subshell's `cd` ends with it), by `git -C` and by
  * `--git-dir` / `GIT_DIR=`. Looks inside `sh -c "..."` and `eval` too.
  */
-function gitWrites(cmd, start, depth = 0) {
+function gitWrites(cmd, start, depth = 0, keep = false) {
   const found = [];
   const stack = [];
   let here = start;
@@ -171,7 +192,7 @@ function gitWrites(cmd, start, depth = 0) {
     if (depth < 3 && (name === "eval" || /^(ba|da|z|k)?sh$/.test(name))) {
       const at = name === "eval" ? 0 : ws.findIndex((w, i) => i > 0 && /^-[a-z]*c$/.test(w));
       const script = name === "eval" ? ws.slice(1).join(" ") : at > 0 ? ws[at + 1] : null;
-      if (script) found.push(...gitWrites(script, here, depth + 1));
+      if (script) found.push(...gitWrites(script, here, depth + 1, keep));
       return;
     }
     // A GitHub call through the gh command line: kept with its folder, for the merge and write rules (ghAction).
@@ -194,7 +215,8 @@ function gitWrites(cmd, start, depth = 0) {
     if (ws[i] !== "commit" && ws[i] !== "push") return;
     found.push({ what: ws[i], dir, gitDir, args: ws.slice(i + 1), added: { ...added } });
   };
-  for (const t of shellTokens(cmd)) {
+  const subs = keep ? [] : null;
+  for (const t of shellTokens(cmd, subs)) {
     if (t.word !== undefined) {
       words.push(t.word);
       continue;
@@ -203,11 +225,18 @@ function gitWrites(cmd, start, depth = 0) {
     const cdTo = t.rest !== undefined && words.length && isCd(words[words.length - 1]) ? { raw: t.rest } : null;
     if (cdTo) words = [];
     else flush();
-    if (t.op === "(") stack.push(cdTo ?? here);
+    // A subshell's `cd` and its GH_REPO end with it.
+    if (t.op === "(") stack.push({ here: cdTo ?? here, exportedRepo });
     if (cdTo) here = cdTo;
-    else if (t.op === ")") here = stack.pop() ?? here;
+    else if (t.op === ")") {
+      const back = stack.pop();
+      here = back?.here ?? here;
+      if (back) exportedRepo = back.exportedRepo;
+    }
   }
   flush();
+  // The commands inside command substitutions, each read whole as well.
+  if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true));
   return found;
 }
 
@@ -262,10 +291,6 @@ function originRepo() {
   const m = /[/:]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/.exec((res.stdout ?? "").trim());
   return res.status === 0 && m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
 }
-const targetsThisApp = (i) => {
-  const mine = originRepo();
-  return Boolean(mine && i?.owner && i?.repo && `${i.owner}/${i.repo}`.toLowerCase() === mine);
-};
 const block = (msg) => {
   process.stderr.write(`${msg}\n`);
   process.exit(2);
@@ -304,7 +329,8 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
   const key = `${owner}/${repo}`.toLowerCase();
   if (isHarnessRepo(owner, repo) && !(mine ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
   const here = Boolean(mine && owner && repo && key === mine);
-  if (kind === "write") {
+  if (kind === "ref" && !here && !(owner && repo && ownerMergedRepos().includes(key))) return;
+  if (kind === "write" || (kind === "ref" && here)) {
     if (here)
       block(
         "Blocked: don't write files to this app's repo through the GitHub API, because that skips the harness health check. " +
@@ -314,7 +340,8 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
   }
   // Owner-merged repos: Claude never merges, switches on auto-merge or approves there, whatever the checks say.
   if (owner && repo && ownerMergedRepos().includes(key)) {
-    if (kind !== "review" || approves)
+    // Moving a branch to another commit through the API is a merge in effect.
+    if ((kind !== "review" && kind !== "write") || approves || kind === "ref")
       block(
         `Blocked: only the App Creator merges in ${owner}/${repo} (App profile, Owner-merged repos). ` +
           "Don't merge, switch on auto-merge or approve this PR; open it ready for review, tell the App Creator it waits for them, and stop.",
@@ -396,6 +423,9 @@ function ghRepoHere(call) {
   const named = call.ghRepo ?? process.env.GH_REPO;
   if (named) return namedRepo(named);
   if (call.dir.path === undefined) return null;
+  // gh may prefer another remote (upstream, a set default): only a folder with origin as its one remote is read for sure.
+  const remotes = spawnSync("git", ["-C", call.dir.path, "remote"], { encoding: "utf8" });
+  if (remotes.status !== 0 || remotes.stdout.trim() !== "origin") return null;
   const res = spawnSync("git", ["-C", call.dir.path, "remote", "get-url", "origin"], { encoding: "utf8" });
   return res.status === 0 ? repoOf(res.stdout) : null;
 }
@@ -403,16 +433,29 @@ function ghRepoHere(call) {
 const GH_API_VALUED = ["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"];
 const GH_PR_VALUED = ["-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email", "--match-head-commit"];
 
-/** Which rule a write to this path (after the repository) falls under, or null. A word the check can't read counts as any word. */
+/**
+ * Which rule a write to this path (after the repository) falls under: a kind, null (none), or "unsure" when a word the
+ * check can't read (it may stand for several path segments) could make it one.
+ */
 function kindOf(tail, method) {
-  const seg = (i, word) => i < tail.length && (tail[i] === word || vague(tail[i]));
-  if (seg(0, "pulls") && tail.length === 3 && seg(2, "merge")) return "merge";
-  if (tail.length === 1 && seg(0, "merges")) return "merges";
-  if (seg(0, "pulls") && tail.length === 4 && seg(2, "ccr") && seg(3, "auto_merge")) return method === "DELETE" ? null : "automerge";
-  if (seg(0, "pulls") && tail.length >= 3 && seg(2, "reviews")) return "review";
-  if (seg(0, "contents") && tail.length >= 2) return "write";
-  if (seg(0, "git") && tail.length >= 2 && (["blobs", "trees", "commits", "tags"].includes(tail[1]) || vague(tail[1]) || (tail[1] === "refs" && method !== "POST" && method !== "DELETE"))) return "write";
-  return null;
+  const t = tail.map((w) => w.toLowerCase());
+  const exact = () => {
+    if (t[0] === "pulls" && t.length === 3 && t[2] === "merge") return "merge";
+    if (t.length === 1 && t[0] === "merges") return "merges";
+    if (t[0] === "pulls" && t.length === 4 && t[2] === "ccr" && t[3] === "auto_merge") return method === "DELETE" ? null : "automerge";
+    if (t[0] === "pulls" && t.length >= 3 && t[2] === "reviews") return "review";
+    if (t[0] === "contents" && t.length >= 2) return "write";
+    if (t[0] === "git" && ["blobs", "trees", "commits", "tags"].includes(t[1])) return "write";
+    if (t[0] === "git" && t[1] === "refs" && method !== "POST" && method !== "DELETE") return "ref";
+    return null;
+  };
+  const dim = tail.map(vague);
+  if (!dim.some(Boolean)) return exact();
+  if (dim[0]) return "unsure";
+  if (t[0] === "contents") return "write";
+  if (!["pulls", "git", "merges"].includes(t[0])) return null; // no word after `issues/`, say, can turn it into a merge or a write
+  // A PR number in a variable is fine when plain words follow it; anything else can't be placed.
+  return t[0] === "pulls" && tail.length >= 3 && dim[1] && !dim.slice(2).some(Boolean) ? exact() : "unsure";
 }
 
 /**
@@ -422,9 +465,13 @@ function kindOf(tail, method) {
 function ghAction(call) {
   const [group, ...args] = call.args;
   if (group === "pr") {
-    const sub = args[0];
+    // Options may come before the subcommand (`gh pr -R owner/repo merge 3`).
+    const parsed = ghOptions(args, GH_PR_VALUED);
+    const { opts } = parsed;
+    const sub = parsed.rest[0];
+    const rest = parsed.rest.slice(1);
+    if (sub !== undefined && vague(sub)) return { text: "gh pr", unknown: "its subcommand can't be read" };
     if (sub !== "merge" && sub !== "review") return null;
-    const { opts, rest } = ghOptions(args.slice(1), GH_PR_VALUED);
     const has = (...names) => opts.some(([n]) => names.includes(n));
     const value = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => v).pop();
     if (sub === "merge" && has("--disable-auto")) return null;
@@ -449,41 +496,37 @@ function ghAction(call) {
   // gh's own default: POST when the call carries fields or a body, GET otherwise.
   const method = named === undefined ? (fields.length || input ? "POST" : "GET") : vague(named) ? null : named.toUpperCase();
   if (method === "GET" || method === "HEAD" || rest[0] === undefined) return null;
-  const path = rest[0].replace(/^https?:\/\/[^/]+\/(api\/v3\/)?/i, "").replace(/^\/+/, "").replace(/[?#].*$/, "");
+  const path = rest[0].replace(/^https?:\/\/[^/]+\/(api\/v3\/)?/i, "").replace(/^\/(?!\/)/, "").replace(/[?#].*$/, "");
   const text = `gh api ${method ?? "(a method this check can't read)"} ${path}`;
   const segs = path.split("/");
+  // GitHub reads `%70ulls`, `./` and `//` as the plain path: a path not written plainly is not judged, it is refused.
+  if (/%/.test(path) || segs.some((w) => w === "" || w === "." || w === "..")) return { text, unknown: "its path is not written plainly (it holds `%`, `//`, `./` or `..`)" };
+  segs[0] = segs[0].toLowerCase();
   if (segs[0] === "graphql") {
     const query = fields.find((f) => f.startsWith("query="))?.slice(6);
     if (query !== undefined && !query.startsWith("@") && !/^\$\{?\w+\}?$/.test(query) && !/\bmutation\b/.test(query)) return null;
     return { text, unknown: "a GraphQL call that may change something names no repository this check can read; use the REST path (`gh api -X <METHOD> repos/<owner>/<repo>/...`)" };
   }
+  if (vague(segs[0])) return { text, unknown: "its path can't be read" };
+  if (segs[0] !== "repos" && segs[0] !== "repositories") return null; // not a call on a repository
+  if (segs[0] === "repositories" || segs.length < 3) return segs.length < 3 && segs[0] === "repos" && !segs.slice(1).some(vague) ? null : { text, repo: null };
   let repo = null;
-  let tail = null; // the path after the repository; null when even that can't be read
-  if (segs[0] === "repos" && segs.length >= 3) {
-    tail = segs.slice(3);
-    const holder = (s, name) => s === `{${name}}` || s === `:${name}`;
-    if (holder(segs[1], "owner") && holder(segs[2], "repo")) repo = ghRepoHere(call);
-    else if (!vague(segs[1]) && !vague(segs[2]) && !/[{}:]/.test(segs[1] + segs[2])) repo = { owner: segs[1], repo: segs[2] };
-  } else if (segs[0] === "repositories" && segs.length >= 2) tail = segs.slice(2);
-  else if (!vague(segs[0])) return null; // not a call on a repository
-  if (tail === null) return { text, unknown: "its path can't be read" };
-  // One variable right after `repos/` followed by a plain word (`repos/$R/pulls/5/merge`) holds owner and repository both: read the rest from there too.
-  const shifted = segs[0] === "repos" && vague(segs[1]) && !vague(segs[2]);
-  let kind = kindOf(tail, method);
-  if (!kind && shifted) {
-    tail = segs.slice(2);
-    kind = kindOf(tail, method);
-  }
+  const holder = (w, name) => w === `{${name}}` || w === `:${name}`;
+  if (holder(segs[1], "owner") && holder(segs[2], "repo")) repo = ghRepoHere(call);
+  else if (!vague(segs[1]) && !vague(segs[2]) && !/[{}:]/.test(segs[1] + segs[2])) repo = { owner: segs[1], repo: segs[2].replace(/\.git$/i, "") };
+  // A write whose owner or repository can't be read is never judged by guessing: ghGate refuses it.
+  if (!repo) return { text, repo: null };
+  const tail = segs.slice(3);
+  const kind = kindOf(tail, method);
   if (!kind) return null;
+  if (kind === "unsure") return { text, repo, unclear: true };
   const field = (name) => fields.filter((f) => f.startsWith(`${name}=`)).pop()?.slice(name.length + 1);
   let approves = false;
-  if (kind === "review" && (tail.length === 3 || (tail.length === 5 && tail[4] === "events"))) {
+  if (kind === "review" && (tail.length === 3 || (tail.length === 5 && tail[4].toLowerCase() === "events"))) {
     const event = field("event");
     approves = input ? null : event === undefined ? false : vague(event) || event.startsWith("@") ? null : /^approve$/i.test(event);
   }
-  // The PR number may be a variable; every other part of the path has to be readable.
-  const unclear = method === null || tail.some((s, i) => vague(s) && !(i === 1 && tail[0] === "pulls"));
-  return { kind, repo, pullNumber: tail[0] === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear, text };
+  return { kind, repo, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text };
 }
 
 /** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
@@ -491,7 +534,8 @@ async function ghGate(cmd, cwd, transcript) {
   if (typeof cmd !== "string" || !/\bgh(\.exe)?\b/.test(cmd)) return;
   const base = resolve(typeof cwd === "string" && cwd ? cwd : root);
   const mine = originRepo();
-  for (const call of gitWrites(cmd, { path: base }).filter((w) => w.what === "gh")) {
+  // Read with command substitutions kept in their words, so a call that holds one is still judged whole.
+  for (const call of gitWrites(cmd, { path: base }, 0, true).filter((w) => w.what === "gh")) {
     const a = ghAction(call);
     if (!a) continue;
     const undetermined = (why) =>
@@ -514,16 +558,19 @@ async function ghGate(cmd, cwd, transcript) {
 function mergeVerdict(transcript, pr, route) {
   // Through gh, checks belong to a commit, not to a PR number: the merge has to name the commit it merges.
   const sha = /^[0-9a-f]{7,40}$/i.test(`${pr.sha ?? ""}`) ? `${pr.sha}`.toLowerCase() : null;
-  if (route === "gh" && !sha) return "the merge call does not name the commit it merges (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`), so its checks can't be matched to it";
+  if (route === "gh" && !sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
   const sameRepo = (owner, repo) => `${owner}/${repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
-  /** True when a Bash command reads the check runs of the commit being merged with `gh api`. */
+  /**
+   * True when a Bash command is one whole, unfiltered read of the check runs of the commit being merged: `gh api` and
+   * the path alone, or with exactly the short form the block message gives. A filter, a query or another command beside
+   * it could hide a red or running check, so none of those count.
+   */
   const readsChecks = (command) => {
-    const m = /\bgh(?:\.exe)?\s+api\b[^\n;|&]*?\brepos\/([^/\s'"]+)\/([^/\s'"]+)\/commits\/([0-9a-f]{7,40})\/check-runs\b/i.exec(`${command ?? ""}`);
+    const m = /^gh api \/?repos\/([^/\s'"]+)\/([^/\s'"]+)\/commits\/([0-9a-f]{7,40})\/check-runs(?: --jq '\{check_runs: \[\.check_runs\[\] \| \{id, name, status, conclusion\}\]\}')?$/i.exec(`${command ?? ""}`.trim());
     if (!m || !sha) return false;
     const read = m[3].toLowerCase();
-    return (sameRepo(m[1], m[2]) || (m[1] === "{owner}" && m[2] === "{repo}")) && (read.startsWith(sha) || sha.startsWith(read));
+    return sameRepo(m[1], m[2]) && (read.startsWith(sha) || sha.startsWith(read));
   };
-  if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
   const uses = new Map();
   let lastPush = -1;
   let lastRead = null;
