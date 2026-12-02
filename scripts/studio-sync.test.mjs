@@ -1406,6 +1406,11 @@ test("an app thread can never change app-studio, with or without approval; issue
     assert.equal(out.status, 2, input.command);
     assert.match(out.stderr, /nobody changes app-studio/);
   }
+  for (const body of ["Built $(date), it's ok", "Uses `npm test`, it's green", "fix: rename the `don't-merge` label", "Press the ` key, it's handy", "Cost: $(5 it's", 'Tested $(echo "it\'s ok")']) {
+    const out = runHook("commit", { tool_name: "Bash", tool_input: { command: `cat > notes.md <<EOF\n${body}\nEOF\ncd ${clone} && git push` }, cwd: app });
+    assert.equal(out.status, 2, body);
+    assert.match(out.stderr, /nobody changes app-studio/, "text after a substitution in a here-document never hides the commands after it");
+  }
   const fine = runHook("commit", { tool_name: "Bash", tool_input: { command: "git push -u origin feat" }, cwd: app });
   assert.notEqual(fine.status, 2, "pushing the app itself is not blocked by this rule");
   assert.doesNotMatch(fine.stderr, /nobody changes app-studio/);
@@ -2818,4 +2823,348 @@ test("health in build fails on a template placeholder left in Domain rules or St
   assert.match(out.stdout, /placeholder[\s\S]*Build/);
   doc("- Never store personal data", "- **Build:** a single HTML file");
   assert.doesNotMatch(health().stdout, /placeholder/);
+});
+
+// --- The same merge and write rules for GitHub calls made through the gh command line (#464) ---
+
+const ghBash = (command, extra = {}) => runHook("commit", { tool_name: "Bash", tool_input: { command }, cwd: app, ...extra });
+const setOwnerMerged = (v) => {
+  const f = join(app, "CLAUDE.md");
+  let t = readFileSync(f, "utf8");
+  t = /\| Owner-merged repos \|/.test(t) ? t.replace(/\| Owner-merged repos \|[^\n]*\|/, `| Owner-merged repos | ${v} |`) : t.replace(/(\| Access model \|[^\n]*\n)/, `$1| Owner-merged repos | ${v} |\n`);
+  writeFileSync(f, t);
+};
+
+test("gh route: an app thread can never merge, approve, review or write in app-studio; reads and issues stay open", () => {
+  install(app, studio);
+  gitApp("http://local_proxy@127.0.0.1:1234/git/ildruido/my-app");
+  for (const command of [
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge -f merge_method=squash",
+    "gh api --method=put /repos/ildruido/app-studio/pulls/5/merge",
+    "gh api -XPUT https://api.github.com/repos/ildruido/app-studio/pulls/5/merge",
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/ccr/auto_merge -f merge_method=squash",
+    "gh api repos/ildruido/app-studio/pulls/5/reviews -f event=APPROVE",
+    "gh api repos/ildruido/app-studio/pulls/5/reviews -f event=COMMENT -f body=hi",
+    "gh api -X PUT repos/someone-else/app-studio/contents/CHANGELOG.md -f message=x -f content=eA==",
+    "gh api -X DELETE repos/ildruido/app-studio/contents/README.md -f message=x -f sha=abc",
+    "gh api repos/ildruido/app-studio/git/commits -f message=x -f tree=abc",
+    "gh api -X PATCH repos/ildruido/app-studio/git/refs/heads/main -f sha=abc",
+    "gh api repos/ildruido/app-studio/merges -f base=main -f head=x",
+    "gh pr merge 5 --squash -R ildruido/app-studio",
+    "gh pr -R ildruido/app-studio merge 5 --squash",
+    "GH pr merge 5 -R ildruido/app-studio",
+    "cat <<EOF\n$(gh pr merge 5 -R ildruido/app-studio)\nEOF",
+    "cat <<-EOF\n\tdone: `gh pr merge 5 -R ildruido/app-studio`\n\tEOF",
+    "b=$(printf 'a)b'); gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    // `<<EOF` that starts no here-document (in quotes, in a comment, a here-string, after a backslash): the next lines are commands.
+    'echo "<<EOF"\ngh pr merge 5 -R ildruido/app-studio\nEOF',
+    "echo hi # <<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "cat <<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "echo \\<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "cat > a.md <<EOF\nUse `don't` here\nEOF\ngh pr merge 5 -R ildruido/app-studio",
+    'x="$(cat <<EOF\nTested $(echo "it\'s ok")\nEOF\n)"\ngh pr merge 5 -R ildruido/app-studio',
+    "cat <<EOF\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio",
+    "cat > notes.md <<RELEASE-NOTES\nAdded x\nRELEASE-NOTES\ngh pr merge 5 -R ildruido/app-studio --squash",
+    "cat > notes.md <<'END_NOTES.'\nAdded x\nEND_NOTES.\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge -f merge_method=squash",
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge>/dev/null",
+    "gh pr merge 5 -R ildruido/app-studio>/dev/null",
+    "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge > out.json 2>&1",
+    "gh pr merge 5 2>/dev/null -R ildruido/app-studio",
+    "(true)#<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    // A quoted value that starts with < or > is text, not a redirect; a real redirect is no word of the call, wherever it stands.
+    "gh pr review 5 --comment --body '> Re: your note' -R ildruido/app-studio",
+    'gh pr review 5 --approve -b "<details>tested</details>" --repo ildruido/app-studio',
+    'gh pr merge 5 --auto --squash --body "> Closes #5" -R ildruido/app-studio',
+    "gh pr review 5 -R ildruido/app-studio --approve>/dev/null",
+    "gh pr review 5 --approve >| out.txt -R ildruido/app-studio",
+    "gh api <<< x -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    "gh api {fd}>x -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    // A process substitution as an option's value does not end the call.
+    "gh api --input <(jq -n '{merge_method:\"squash\"}') -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    "gh pr review 5 --comment --body-file <(echo hi) --repo ildruido/app-studio",
+    "gh pr merge 5 --auto --squash --body-file <(echo done) -R ildruido/app-studio",
+    "gh pr merge 5 -R ildruido/app-studio --body $'it\\'s > fine'",
+    "gh pr merge 5 -R ildruido/app-studio > >(tee log)",
+    // A shell that reads a here-document: behind a prefix word, or inside a command substitution.
+    "cat > a.md <<EOF\n  EOF\nIt's x\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nIt's y\nEOF",
+    "sudo sh <<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "out=$(bash <<'EOF'\ngh pr merge 5 -R ildruido/app-studio --squash\nEOF\n)",
+    "if true; then bash <<'EOF'\ngh pr merge 5 -R ildruido/app-studio\nEOF\nfi",
+    "cat > a.md <<EOF\nBuilt $(date), it's ok\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nBuilt $(date), it's ok\nEOF",
+    'gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nChecked at $(date -u), it\'s green\nEOF\n)" && gh pr merge 5 -R ildruido/app-studio --squash && gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nMerged at $(date -u), it\'s done\nEOF\n)"',
+    'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
+    "x=`echo '\\`'`; gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    "gh pr --repo=ildruido/app-studio review 5 --approve",
+    "gh api -X PUT repos/ildruido/app-studio.git/pulls/5/merge",
+    "gh api -X PUT REPOS/ildruido/App-Studio/PULLS/5/MERGE",
+    "declare -x GH_REPO=ildruido/app-studio; gh api -X PUT repos/{owner}/{repo}/pulls/5/merge",
+    "n=$(gh api -X PUT repos/ildruido/app-studio/pulls/5/merge --jq .merged)",
+    'echo "merged: $(gh api -X PUT repos/ildruido/app-studio/pulls/5/merge)"',
+    "gh pr merge https://github.com/ildruido/app-studio/pull/5 --auto",
+    "gh pr review 5 --approve --repo ildruido/app-studio",
+    "cd /tmp && GH_REPO=ildruido/app-studio gh pr merge 5",
+    "export GH_REPO=ildruido/app-studio; gh api -X PUT repos/{owner}/{repo}/pulls/5/merge",
+    "echo start && gh api -X PUT repos/ildruido/app-studio/pulls/5/merge | cat",
+    "bash -c 'gh api -X PUT repos/ildruido/app-studio/pulls/5/merge'",
+    "out=$(gh api -X PUT repos/ildruido/app-studio/pulls/5/merge)",
+    "for n in 5 6; do gh api -X PUT repos/ildruido/app-studio/pulls/$n/merge; done",
+    "echo 5 | xargs -I{} /usr/bin/gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    "bash <<EOF\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
+    "gh api repos/ildruido/app-studio/pulls/5/reviews --input review.json",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /nobody changes app-studio from an app Project/, command);
+  }
+  // Forms this check can't read for sure are refused with that reason, never passed.
+  for (const command of [
+    "x=$(echo $(echo $(echo $(gh pr merge 5 -R ildruido/app-studio))))",
+    "x=$(echo $(echo $(sh -c 'gh pr merge 5 -R ildruido/app-studio')))",
+    'cat <<E"OF"\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio',
+    "echo $((1<<3))\ngh pr merge 5 -R ildruido/app-studio --squash",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /never closes|nested deeper than this check reads/, command);
+  }
+  for (const command of [
+    "gh pr create --title t --body-file - <<'PR-BODY'\nIt's done.\nPR-BODY",
+    "gh pr create --title \"docs: name the source (source of truth)\" --body-file - <<'EOF'\nIt's done.\nEOF",
+    "gh api repos/ildruido/app-studio/pulls/5 > pr.json 2>&1",
+    "gh api repos/ildruido/app-studio/issues/5/comments -f body=x >/dev/null 2>&1",
+    "gh api repos/ildruido/app-studio/pulls/5",
+    "gh api repos/ildruido/app-studio/commits/abc1234/check-runs",
+    "gh api repos/ildruido/app-studio/issues -f title=idea -f body=text",
+    "gh api repos/ildruido/app-studio/issues/5/comments -f body=hello",
+    "gh api -X DELETE repos/ildruido/app-studio/pulls/5/ccr/auto_merge",
+    "gh pr view 5 -R ildruido/app-studio",
+    "gh api -X PUT repos/ildruido/other/pulls/5/merge",
+    "gh api -X PUT repos/ildruido/other/contents/a.txt -f message=x -f content=eA==",
+    "echo 'gh api -X PUT repos/ildruido/app-studio/pulls/5/merge'",
+    "git log --grep 'gh api -X PUT repos/ildruido/app-studio/pulls/5/merge'",
+    "cat > notes.md <<'EOF'\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
+    "gh api -X PATCH repos/ildruido/app-studio/issues/5 -f state=closed",
+    "gh api repos/ildruido/app-studio/pulls/5 --jq '.head.sha'",
+    'gh pr comment 3 --body "$(cat <<EOF\nRan at $(date), it\'s green\nEOF\n)"',
+    "gh pr create --title x --body \"$(cat <<'EOF'\nDon't run `gh pr merge 5 -R ildruido/app-studio` (it's refused)\nEOF\n)\"",
+    "gh issue create -R ildruido/app-studio -F - <<'EOF'\nit's about gh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
+    "cat > notes.md <<EOF\nUses `npm test`, it's green; gh pr merge is not run here\nEOF",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+});
+
+test("gh route: a gh call whose target can't be read is refused with the reason, unless it is clearly outside the rules", () => {
+  install(app, studio);
+  gitApp("http://local_proxy@127.0.0.1:1234/git/ildruido/my-app");
+  const refused = (command, why) => {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /this check could not tell what/, command);
+    assert.match(out.stderr, why, command);
+  };
+  refused('gh api -X PUT "$URL"', /path can't be read/);
+  refused("gh api -X PUT repos/$OWNER/$REPO/pulls/5/merge", /repository can't be read/);
+  refused("gh api -X PUT repos/$R/pulls/5/merge", /repository can't be read/);
+  refused("gh api -X PUT repositories/123/pulls/5/merge", /repository can't be read/);
+  refused('gh api -X "$M" repos/ildruido/my-app/pulls/5/merge', /only the shell can expand/);
+  refused("gh api -X PUT repos/ildruido/my-app/$WHAT", /only the shell can expand/);
+  refused("cd $(mktemp -d) && gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", /repository can't be read/);
+  refused("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", /GraphQL/);
+  refused("gh api graphql -F query=@q.graphql", /GraphQL/);
+  refused("gh api -X POST repos/$OWNER/$REPO/issues/5/comments -f body=x", /repository can't be read/);
+  refused("gh api -X PUT repos/$A/$B/merge", /repository can't be read/);
+  // A command substitution does not hide the call it sits in (the reviewer's four forms), nor a variable that may hold several segments.
+  const inline = ghBash("gh api -X PUT repos/ildruido/my-app/pulls/$(gh api repos/ildruido/my-app/pulls --jq .[0].number)/merge");
+  assert.equal(inline.status, 2, "a PR number looked up inline: still judged as this app's merge");
+  assert.match(inline.stderr, /does not name the commit it merges/);
+  assert.match(ghBash("gh api -X PUT repos/ildruido/my-app/pulls/`cat n`/merge").stderr, /does not name the commit it merges/);
+  refused("gh api -X $(echo PUT) repos/ildruido/my-app/pulls/5/merge", /only the shell can expand/);
+  refused('gh api -X PUT "repos/ildruido/my-app/$(echo pulls/5/merge)"', /only the shell can expand/);
+  refused("gh api -X PUT repos/ildruido/my-app/pulls/$X", /only the shell can expand/);
+  refused("gh api -X PUT repos/ildruido/my-app/git/$X", /only the shell can expand/);
+  refused("gh pr $WHAT 5 -R ildruido/my-app", /subcommand can't be read/);
+  refused("gh $(echo pr) merge 5 -R ildruido/my-app", /its command can't be read/);
+  refused('c=pr; gh "$c" merge 5 -R ildruido/my-app', /its command can't be read/);
+  // Options before the command, or hidden in a word only the shell can expand, are not guessed at.
+  for (const command of ["gh -R ildruido/app-studio pr merge 3", "gh -R ildruido/my-app pr review 3 --approve", "gh -X PUT api repos/ildruido/my-app/pulls/3/merge", "gh --method=PUT api repos/ildruido/my-app/contents/a.md"])
+    refused(command, /options come before its command/);
+  for (const command of ["gh api $(echo -X PUT) repos/ildruido/my-app/pulls/3/merge", "gh api repos/ildruido/my-app/pulls/3/reviews $(echo -f event=APPROVE)", "gh pr review 3 -R ildruido/my-app $(echo --approve)", "gh pr merge 3 --auto $OPTS", "gh api $(echo -X PUT repos/ildruido/my-app/pulls/3/merge)"])
+    refused(command, /where its options may be/);
+  const nested = ghBash("cat > f <<A\n$(cat <<B\nA\ngh pr merge 5 -R ildruido/app-studio\nB\n)");
+  assert.equal(nested.status, 2, "a substitution in a here-document body that never closes");
+  assert.match(nested.stderr, /never closes/);
+  const open = ghBash("gh api -X PUT repos/ildruido/app-studio/pulls/5/merge 'oops");
+  assert.equal(open.status, 2);
+  assert.match(open.stderr, /never closes/);
+  // GitHub reads these as the plain path, so they are refused, not judged.
+  for (const path of ["repos/ildruido/my-app/./pulls/3/merge", "repos/ildruido/my-app/pulls/3/%6Derge", "repos/ildruido/my-app/pulls%2F3%2Fmerge", "repos//ildruido/my-app/pulls/3/merge", "repos/ildruido/app%2Dstudio/pulls/3/merge", "repos/ildruido/my-app/pulls/3/merge/", "repos/ildruido/x/../my-app/pulls/3/merge", "%72epos/ildruido/my-app/pulls/3/merge"])
+    refused(`gh api -X PUT ${path}`, /not written plainly/);
+  // A folder with more than one remote: gh may pick another one for {owner}/{repo}, so the placeholder is not trusted.
+  git("remote", "add", "upstream", "https://github.com/ildruido/content.git");
+  refused("gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", /repository can't be read/);
+  refused("gh pr merge 5 --squash", /repository can't be read/);
+  git("remote", "remove", "upstream");
+  for (const command of [
+    'gh api "$URL"',
+    "gh api repos/$OWNER/$REPO/pulls/5",
+    "gh api repos/ildruido/my-app/commits/$(git rev-parse HEAD)/check-runs",
+    "gh api -X POST repos/ildruido/my-app/issues/$(cat n)/comments -f body=x",
+    "gh api -X PATCH repos/ildruido/my-app/pulls/$N -f title=x",
+    "gh api -X POST repos/ildruido/my-app/pulls/$N/comments -f body=x",
+    "gh api -X PUT repos/ildruido/other/$WHAT",
+    "gh api graphql -f query='query { viewer { login } }'",
+    "gh api user",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+});
+
+test("gh route: owner-merged repos refuse merge, auto-merge and approval; a comment review is fine", () => {
+  install(app, studio);
+  gitApp();
+  fillProfile();
+  setOwnerMerged("`ildruido/content`, o/other");
+  for (const command of [
+    "gh api -X PUT repos/ildruido/content/pulls/3/merge -f merge_method=squash",
+    "gh api -X PUT repos/Ildruido/Content/pulls/3/ccr/auto_merge -f merge_method=squash",
+    "gh api repos/ildruido/content/pulls/3/reviews -f event=APPROVE",
+    "gh api -X POST repos/ildruido/content/pulls/3/reviews/77/events -f event=approve",
+    "gh api repos/o/other/merges -f base=main -f head=x",
+    "gh pr merge 3 -R ildruido/content --squash",
+    "gh pr review 3 -R ildruido/content -a",
+    "gh pr review 3 --approve --body '> LGTM' -R ildruido/content",
+    "gh pr review 3 --approve -F <(echo ok) -R ildruido/content",
+    "gh api --input <(echo '{}') -X PUT repos/ildruido/content/pulls/3/merge",
+    "gh pr review 3 --approve --body '<!-- bot -->' -R ildruido/content",
+    "gh pr review 3 -R ildruido/content --approve&>/dev/null",
+    "gh pr -R ildruido/content merge 3",
+    "gh api -X PATCH repos/ildruido/content/git/refs/heads/main -f sha=abc",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /only the App Creator merges in /, command);
+  }
+  for (const command of ["gh api repos/ildruido/content/pulls/3/reviews --input review.json", 'gh api repos/ildruido/content/pulls/3/reviews -f event="$EVENT"']) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /could not tell whether this review approves/, command);
+  }
+  for (const command of [
+    "gh api repos/ildruido/content/pulls/3/reviews -f event=COMMENT -f body=looks-fine",
+    "gh pr review 3 -R ildruido/content --comment -b note",
+    "gh pr comment 3 -R ildruido/content --body '> quoted'",
+    "gh pr comment 3 -R ildruido/content --body $'it\\'s > fine'",
+    "gh pr comment 3 -R ildruido/content --body \"$(cat <<'EOF'\nhi it's ok\nEOF)\"",
+    "gh pr comment 3 -R ildruido/content --body-file <(echo hi)",
+    "gh pr list -R ildruido/content --json number>prs.txt",
+    "gh api repos/ildruido/content/pulls/3/comments -f body=x",
+    "gh api repos/ildruido/content/pulls/3",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+});
+
+test("gh route: file writes through the API to this app's repo are blocked, also by placeholder or GH_REPO", () => {
+  install(app, studio);
+  gitApp("http://local_proxy@127.0.0.1:1234/git/ildruido/my-app");
+  for (const command of [
+    "gh api -X PUT repos/ildruido/My-App/contents/src/a.ts -f message=x -f content=eA==",
+    "gh api -X PUT repos/{owner}/{repo}/contents/src/a.ts -f message=x -f content=eA==",
+    "gh api -X DELETE repos/:owner/:repo/contents/src/a.ts -f message=x -f sha=abc",
+    "gh api repos/ildruido/my-app/git/trees -f base_tree=abc",
+    "gh api -X PATCH repos/ildruido/my-app/git/refs/heads/main -f sha=abc -F force=true",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /local clone/, command);
+  }
+  for (const command of ["gh api repos/ildruido/my-app/contents/src/a.ts", "gh api repos/ildruido/my-app/git/refs -f ref=refs/heads/x -f sha=abc", "gh api -X DELETE repos/ildruido/my-app/git/refs/heads/old"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+});
+
+test("gh route: merging this app's PR needs the commit named, its checks read after the last push and all green", () => {
+  install(app, studio);
+  gitApp();
+  const transcript = join(tmp, "t.jsonl");
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  let n = 0;
+  const lines = [];
+  const bashed = (command, text) => {
+    const id = `t${n++}`;
+    lines.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } }));
+    lines.push(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: text }] } }));
+  };
+  const readChecks = (runs, ref = sha, repo = "ildruido/my-app") => bashed(`gh api repos/${repo}/commits/${ref}/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'`, JSON.stringify({ check_runs: runs }));
+  const green = [{ id: 1, name: "CI", status: "completed", conclusion: "success" }];
+  const mergeCall = `gh api -X PUT repos/ildruido/my-app/pulls/7/merge -f merge_method=squash -f sha=${sha}`;
+  const merge = (command = mergeCall) => {
+    writeFileSync(transcript, lines.join("\n"));
+    return ghBash(command, { transcript_path: transcript });
+  };
+
+  // No transcript to read: refused on both routes, never a crash (a hook that exits 1 would let the merge through).
+  for (const transcript_path of [undefined, join(tmp, "missing.jsonl")]) {
+    for (const res of [ghBash(mergeCall, { transcript_path }), runHook("merge", { tool_name: "mcp__github__merge_pull_request", tool_input: { owner: "ildruido", repo: "my-app", pullNumber: 7 }, transcript_path })]) {
+      assert.equal(res.status, 2, res.stderr);
+      assert.match(res.stderr, /transcript can't be read/);
+    }
+  }
+  let out = merge("gh api -X PUT repos/ildruido/my-app/pulls/7/merge -f merge_method=squash");
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /does not name the commit it merges/);
+  assert.match(out.stderr, /gh api repos\/ildruido\/my-app\/commits\/<head sha>\/check-runs/, "the message gives the call to make");
+  assert.match(merge().stderr, /hasn't read the PR's checks/);
+  readChecks(green, "fedcba9876543210fedcba9876543210fedcba98");
+  assert.match(merge().stderr, /hasn't read the PR's checks/, "checks of another commit don't count");
+  readChecks(green, sha, "ildruido/other");
+  assert.match(merge().stderr, /hasn't read the PR's checks/, "checks of another repo don't count");
+  readChecks([{ id: 1, name: "CI", status: "in_progress" }]);
+  assert.match(merge().stderr, /still running: CI/);
+  readChecks([{ id: 1, name: "CI", status: "completed", conclusion: "failure" }]);
+  assert.match(merge().stderr, /not green: CI \(failure\)/);
+  bashed(`gh api repos/ildruido/my-app/commits/${sha}/check-runs --jq '.check_runs[].name'`, "CI");
+  assert.match(merge().stderr, /not green: CI \(failure\)/, "a read with another filter is no read: the last whole read stands");
+  readChecks(green);
+  out = merge();
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(merge(`gh pr merge 7 --squash --match-head-commit ${sha}`).status, 0, "the gh pr form with the commit named");
+  assert.match(merge("gh pr merge 7 --squash").stderr, /does not name the commit it merges/);
+  assert.equal(merge(`cd . && gh api -X PUT repos/{owner}/{repo}/pulls/7/merge -f sha=${sha}`).status, 0, "placeholders mean this app");
+  assert.match(merge("gh api -X PUT repos/ildruido/my-app/pulls/7/merge -f sha=$SHA").stderr, /written out literally/);
+  assert.match(merge("(export GH_REPO=ildruido/other); gh api -X PUT repos/{owner}/{repo}/pulls/7/merge").stderr, /does not name the commit/, "a subshell's GH_REPO ends with it");
+  // Only one whole, unfiltered read counts: a filter, a query or another command beside it could hide a red or running check.
+  const one = JSON.stringify({ check_runs: green });
+  for (const read of [
+    `gh api "repos/ildruido/my-app/commits/${sha}/check-runs?check_name=CI"`,
+    `gh api repos/ildruido/my-app/commits/${sha}/check-runs?status=completed`,
+    `gh api repos/ildruido/my-app/commits/${sha}/check-runs --jq '{check_runs: [.check_runs[] | select(.status=="completed")]}'`,
+    `echo gh api repos/ildruido/my-app/commits/${sha}/check-runs; echo '${one}'`,
+    `gh api repos/{owner}/{repo}/commits/${sha}/check-runs`,
+    `gh api repos/ildruido/my-app/commits/${sha}/check-runs | cat`,
+  ]) {
+    lines.length = 0;
+    bashed(read, one);
+    assert.match(merge().stderr, /hasn't read the PR's checks/, read);
+  }
+  lines.length = 0;
+  bashed(`gh api repos/ildruido/my-app/commits/${sha}/check-runs`, one);
+  assert.equal(merge().status, 0, "the plain read counts too");
+  readChecks(green, sha.slice(0, 12));
+  assert.equal(merge().status, 0, "a short sha of the same commit counts");
+  bashed("git push -u origin claude/x", "pushed");
+  assert.match(merge().stderr, /push after the last time/);
+  readChecks(green);
+  assert.equal(merge().status, 0);
+  // Auto-merge needs no check read (GitHub waits for the checks itself); the branch-merge endpoint is never the way.
+  lines.length = 0;
+  assert.equal(merge("gh api -X PUT repos/ildruido/my-app/pulls/7/ccr/auto_merge -f merge_method=squash").status, 0);
+  out = merge("gh api repos/ildruido/my-app/merges -f base=main -f head=feat");
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /through its pull request/);
 });

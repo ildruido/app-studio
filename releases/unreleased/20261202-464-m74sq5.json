@@ -1,0 +1,46 @@
+{
+  "id": "20261202-464-m74sq5",
+  "date": "2026-12-02",
+  "bump": "patch",
+  "summary": "The merge gate and the write block also judge GitHub calls made through the gh command line, so they fire again in threads without the built-in GitHub tools",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      464
+    ],
+    "ideas": [],
+    "pr": 466
+  },
+  "appCreator": [
+    "After the next harness-sync, a merge, auto-merge, approval or file write that Claude makes through the gh command line gets the same rules as before: never in app-studio, never a merge or approval in an Owner-merged repo, no API file writes to the app's repo, and no merge of the app's PR before its checks were read and are green.",
+    "A merge through gh must name the commit it merges; the hook's message gives the exact calls. A gh call whose target the hook can't read is refused with the reason."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": [
+      "gh-route-guards",
+      "harness-lock-real-folder",
+      "sync-and-idempotent",
+      "helper-agent-sees-app-profile",
+      "loader-follows-checkout"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "the lint and end-of-turn test modes of check.mjs are unchanged; only its Bash, merge and write modes changed"
+      }
+    ],
+    "main": []
+  },
+  "status": {
+    "main": "not needed",
+    "regression": "passed 2026-12-02"
+  },
+  "notVerified": [
+    "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
+    "Known limits, not judged: gh hidden in a script file, another program (node -e, python), a gh alias, a variable ($G pr merge) or text fed to a shell by a pipe or here-string; sudo -u <user> bash <<EOF and while bash <<EOF bodies; obfuscated $'\\x..' escapes; a here-document inside $(...) closed on a line that only starts with its closing word",
+    "Same as the old tool route, not widened here: non-GET calls to app-studio other than merges, reviews and file writes; file writes, gh repo sync and merge-upstream in an Owner-merged repo",
+    "The canary still fails until fix 3; build-feature/merge.md and finish.mjs still name the old tools until fix 2"
+  ]
+}
