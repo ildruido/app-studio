@@ -65,10 +65,15 @@ function subEnd(text, i) {
     if (inner === "'") {
       if (c === "'") inner = null;
     } else if (c === "\\") end++;
-    else if (inner === '"') {
+    else if (inner === "$") {
+      if (c === "'") inner = null;
+    } else if (inner === '"') {
       if (c === '"') inner = null;
     } else if (tick) {
       if (c === "`") break; // inside backticks a quote hides nothing: the next backtick ends it
+    } else if (c === "$" && text[end + 1] === "'") {
+      inner = "$";
+      end++;
     } else if (c === "'" || c === '"') inner = c;
     else if (c === "(") open++;
     else if (c === ")" && --open === 0) break;
@@ -117,7 +122,13 @@ function dropHeredocs(command, subs) {
       if (ch === "'") c.quote = null;
       take();
     } else if (ch === "\\") take(2);
-    else if (ch === "$" && command[i + 1] === "(") {
+    else if (c.quote === "$") {
+      if (ch === "'") c.quote = null;
+      take();
+    } else if (ch === "$" && command[i + 1] === "'" && c.quote === null) {
+      c.quote = "$";
+      take(2);
+    } else if (ch === "$" && command[i + 1] === "(") {
       stack.push({ quote: null, depth: 0, tick: false, bare: "" });
       take(2);
     } else if (ch === "`") {
@@ -161,7 +172,13 @@ function dropHeredocs(command, subs) {
           const end = nl < 0 ? n : nl;
           const line = command.slice(Math.min(j, n), end);
           // The shell closes a body only on the word alone on its line (after leading tabs, for `<<-`).
-          const closes = (doc.tabs ? line.replace(/^\t+/, "") : line) === doc.word;
+          const plain = doc.tabs ? line.replace(/^\t+/, "") : line;
+          const closes = plain === doc.word;
+          // Inside `$(...)` the shell also closes the body on the word followed by the closing `)`.
+          if (!closes && stack.length > 1 && plain.startsWith(`${doc.word})`)) {
+            at = end - (plain.length - doc.word.length); // the `)` and what follows it are read on
+            break;
+          }
           if (closes || nl < 0) {
             // No closing line (also `1 << 3` read as a here-document): what follows can't be read for sure.
             if (!closes) subs.open = true;
@@ -216,12 +233,34 @@ function shellTokens(command, subs = null) {
     const ch = text[i];
     // An unquoted redirect (`> out.json`, `2>&1`, `&>log`, `>|`, `<<< text`), read here because only here is quoting known:
     // it ends the word before it (a number glued to it is its file descriptor) and its target is skipped.
+    // `<(...)` and `>(...)` stand for a file name inside the word, like a command substitution: read the same way.
+    if (subs && quote === null && (ch === "<" || ch === ">") && text[i + 1] === "(") {
+      const close = subEnd(text, i);
+      if (close >= text.length) subs.open = true;
+      subs.push(text.slice(i + 2, close));
+      word = (word ?? "") + "$(...)";
+      i = close;
+      continue;
+    }
     if (subs && quote === null && (ch === "<" || ch === ">" || (ch === "&" && text[i + 1] === ">"))) {
-      if (word !== null && /^\d+$/.test(word)) word = null;
+      if (word !== null && /^(\d+|\{[A-Za-z_]\w*\})$/.test(word)) word = null;
       end();
-      while (i + 1 < text.length && "<>".includes(text[i + 1])) i++;
+      while (i + 1 < text.length && "<>".includes(text[i + 1]) && text[i + 2] !== "(") i++;
       if (text[i + 1] === "&" || text[i + 1] === "|") i++;
-      skip = text[i + 1] !== "(" && !/^\s*\(/.test(text.slice(i + 1)); // `<(...)` holds commands, read as such
+      skip = true;
+      continue;
+    }
+    // $'...': a quoted string in which a backslash escapes the next character, an apostrophe too.
+    if (subs && quote === null && ch === "$" && text[i + 1] === "'") {
+      quote = "$";
+      word ??= "";
+      i++;
+      continue;
+    }
+    if (quote === "$") {
+      if (ch === "\\" && i + 1 < text.length) word += text[++i];
+      else if (ch === "'") quote = null;
+      else word += ch;
       continue;
     }
     if (subs && quote !== "'" && ((ch === "$" && text[i + 1] === "(") || ch === "`")) {
@@ -701,7 +740,7 @@ async function ghGate(cmd, cwd, transcript) {
   if (calls.some((w) => w.deep))
     block("Blocked: this command names gh inside commands nested deeper than this check reads, so it can't tell which GitHub calls it makes. Write the GitHub call as its own command, then run it again.");
   if (calls.some((w) => w.open))
-    block("Blocked: this command names gh and holds a quote or a command substitution that never closes, so this check can't read which GitHub calls it makes. Close it, or write the GitHub call as its own command, then run it again.");
+    block("Blocked: this command names gh and holds a quote, a command substitution or a here-document that never closes, so this check can't read which GitHub calls it makes. Close it, or write the GitHub call as its own command, then run it again.");
   for (const call of calls.filter((w) => w.what === "gh")) {
     const a = ghAction(call);
     if (!a) continue;
