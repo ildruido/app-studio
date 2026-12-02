@@ -62,7 +62,7 @@ test("PR body carries attribution, hand-over and Closes lines", () => {
 test("no PR: open it as a draft (drafts skip CI, so CI runs once, when it is marked ready)", () => {
   const d = decide(base({ st: { pr: null } }));
   assert.equal(d.type, "do");
-  assert.match(d.steps[0], /create_pull_request .*"draft":true/);
+  assert.match(d.steps[0], /^gh api -X POST repos\/o\/r\/pulls --input - <<'JSON'\n.*"draft":true/);
   assert.match(decide(base({ kind: "internal", st: { pr: null } })).steps[0], /"draft":true/);
 });
 
@@ -103,19 +103,19 @@ test("draft: a request for other app-facing changes is redone; a pending one wai
 
 test("draft: pass marks it ready, fail is the thread's to fix", () => {
   const st = { request: { id: "lc-1", fp: "app1", at: 1e12 } };
-  assert.match(decide(base({ facts: { draft: true }, st, ctx: { result: true } })).steps[0], /update_pull_request .*"draft":false/);
+  assert.match(decide(base({ facts: { draft: true }, st, ctx: { result: true } })).steps[0], /^gh api -X POST repos\/o\/r\/pulls\/10\/ccr\/ready_for_review$/);
   assert.equal(decide(base({ facts: { draft: true }, st, ctx: { result: false } })).type, "fix");
 });
 
 test("draft with no branch check needed, or internal: mark ready", () => {
   const rec = buildRecord({ ...inputs, scenarios: [], noBranchCheck: "why" }, { id: "e1", kind: "app-facing", date: "2026-01-01" });
-  assert.match(decide(base({ facts: { draft: true }, st: { record: rec } })).steps[0], /"draft":false/);
-  assert.match(decide(base({ kind: "internal", facts: { draft: true } })).steps[0], /"draft":false/);
+  assert.match(decide(base({ facts: { draft: true }, st: { record: rec } })).steps[0], /ccr\/ready_for_review/);
+  assert.match(decide(base({ kind: "internal", facts: { draft: true } })).steps[0], /ccr\/ready_for_review/);
 });
 
 test("ready: CI running waits; a failing gate goes back to draft", () => {
   assert.equal(decide(base({ facts: { jobs: { ...green, check: "pending" } } })).type, "wait");
-  assert.match(decide(base({ facts: { jobs: { ...green, gate: "failure", check: "failure" } } })).steps[0], /"draft":true/);
+  assert.match(decide(base({ facts: { jobs: { ...green, gate: "failure", check: "failure" } } })).steps[0], /ccr\/convert_to_draft/);
 });
 
 test("owner tier: ask once, record the OK, re-add the label when only main or the version moved", () => {
@@ -125,16 +125,16 @@ test("owner tier: ask once, record the OK, re-add the label when only main or th
   assert.equal(ask.type, "ask");
   assert.match(ask.ask, /PR #10 .*owner tier because rules changed\. Reply OK/);
   const readd = decide(base({ ctx: owner, facts: red, st: { ownerOk: { fp: "own1" } } }));
-  assert.match(readd.steps[0], /issue_write .*"owner-ok"/);
+  assert.match(readd.steps[0], /^gh api -X POST repos\/o\/r\/issues\/10\/labels .*\n.*"owner-ok"/);
   assert.equal(decide(base({ ctx: owner, facts: red, st: { ownerOk: { fp: "older" } } })).type, "ask");
-  assert.match(decide(base({ ctx: owner, facts: { labels: ["owner-ok"] } })).steps[0], /merge_pull_request .*"squash"/);
+  assert.match(decide(base({ ctx: owner, facts: { labels: ["owner-ok"] } })).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge -f merge_method=squash -f sha=/);
 });
 
 test("other tiers: merge when green, else switch on auto-merge once, then wait", () => {
-  assert.match(decide(base()).steps[0], /merge_pull_request/);
+  assert.match(decide(base()).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge /);
   const pending = { jobs: { ...green, check: "failure" } };
   const d = decide(base({ facts: pending }));
-  assert.match(d.steps[0], /enable_pr_auto_merge .*"SQUASH"/);
+  assert.match(d.steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/ccr\/auto_merge -f merge_method=squash$/);
   assert.deepEqual(d.update, { autoMerge: true });
   assert.equal(decide(base({ facts: pending, st: { autoMerge: true } })).type, "wait");
 });
@@ -227,9 +227,9 @@ test("a waiting step re-arms the 3-minute check-in; done and steps with their ow
   assert.equal(rearm({ type: "wait", text: "x" }, null).steps, undefined);
   const R = { owner: "o", repo: "r" };
   const live = rearm({ type: "wait", text: "Waiting for branch live check lc-1" }, 7, R).steps.join("\n");
-  assert.match(live, /actions_run_trigger .*"workflow_id":"merge-queue.yml"/);
-  assert.doesNotMatch(w.steps.join("\n"), /actions_run_trigger/);
-  assert.match(live, /pull_request_read .*"repo":"studio-scratch".*"pullNumber":72/, "the thread reads #72 itself on every check-in");
+  assert.match(live, /gh api -X POST repos\/o\/r\/actions\/workflows\/merge-queue.yml\/dispatches -f ref=main/);
+  assert.doesNotMatch(w.steps.join("\n"), /merge-queue.yml\/dispatches/);
+  assert.match(live, /gh api 'repos\/o\/studio-scratch\/pulls\/72\/reviews/, "the thread reads #72 itself on every check-in");
   assert.match(live, /--live-result \.git\/finish-live\.txt/);
   assert.doesNotMatch(w.steps.join("\n"), /studio-scratch/);
   const own = { type: "do", steps: ['mcp__claude-code-remote__send_later {"delay_minutes":60}'] };
@@ -252,7 +252,7 @@ test("no merge and no auto-merge while the review or QA results are missing", ()
     assert.match(d.text, /no review result/);
     assert.equal(d.steps, undefined);
   }
-  assert.match(decide(base({ ctx: { verdictProblems: [] } })).steps[0], /merge_pull_request/);
+  assert.match(decide(base({ ctx: { verdictProblems: [] } })).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge /);
 });
 
 test("a live-check request for a new commit never shares an id with an older one (#313)", () => {
@@ -529,4 +529,12 @@ test("end to end in a real repo: two PRs merge without a version, one release sh
     assert.deepEqual([retry.version, json(PJ).version, readdirSync(join(dir, "releases")).filter((n) => /^1\.0\.[3-9]/.test(n))], [undefined, "1.0.2", []]);
     assert.ok(node("release-check.mjs", "--base", "origin/main").ok);
   } finally { process.chdir(cwd); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("finish prints gh api calls only: no GitHub tool names, the merge names its commit", () => {
+  const all = [decide(base({ st: { pr: null } })), decide(base({ ctx: { tier: "live" }, facts: { sha: "a".repeat(40) } })), decide(base({ facts: { jobs: { ...green, check: "pending" }, sha: "b" } }))]
+    .map((d) => (d.steps ?? []).join("\n")).join("\n") + FACTS_HELP;
+  assert.doesNotMatch(all, /mcp__github__/);
+  assert.match(decide(base({ facts: { sha: "a".repeat(40) } })).steps[0], new RegExp(`merge_method=squash -f sha=${"a".repeat(40)}$`));
+  assert.match(FACTS_HELP, /commits\/<head sha>\/check-runs/);
 });
