@@ -3,7 +3,7 @@
   "date": "2026-12-02",
   "bump": "patch",
   "summary": "The merge gate and the write block also judge GitHub calls made through the gh command line, so they fire again in threads without the built-in GitHub tools",
-  "kind": "internal",
+  "kind": "app-facing",
   "refs": {
     "issues": [
       464
@@ -18,13 +18,24 @@
   "appActions": [],
   "adminActions": [],
   "checks": {
-    "branch": {
-      "none": "internal change, apps never receive it"
-    },
+    "branch": [
+      "gh-route-guards",
+      "harness-lock-real-folder",
+      "sync-and-idempotent",
+      "helper-agent-sees-app-profile",
+      "loader-follows-checkout"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "the lint and end-of-turn test modes of check.mjs are unchanged; only its Bash, merge and write modes changed"
+      }
+    ],
     "main": []
   },
   "status": {
-    "main": "not needed"
+    "main": "not needed",
+    "regression": "passed 2026-12-02"
   },
   "notVerified": [
     "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
