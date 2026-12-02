@@ -1406,7 +1406,7 @@ test("an app thread can never change app-studio, with or without approval; issue
     assert.equal(out.status, 2, input.command);
     assert.match(out.stderr, /nobody changes app-studio/);
   }
-  for (const body of ["Built $(date), it's ok", "Uses `npm test`, it's green"]) {
+  for (const body of ["Built $(date), it's ok", "Uses `npm test`, it's green", "fix: rename the `don't-merge` label", "Press the ` key, it's handy", "Cost: $(5 it's", 'Tested $(echo "it\'s ok")']) {
     const out = runHook("commit", { tool_name: "Bash", tool_input: { command: `cat > notes.md <<EOF\n${body}\nEOF\ncd ${clone} && git push` }, cwd: app });
     assert.equal(out.status, 2, body);
     assert.match(out.stderr, /nobody changes app-studio/, "text after a substitution in a here-document never hides the commands after it");
@@ -2856,6 +2856,14 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "cat <<EOF\n$(gh pr merge 5 -R ildruido/app-studio)\nEOF",
     "cat <<-EOF\n\tdone: `gh pr merge 5 -R ildruido/app-studio`\n\tEOF",
     "b=$(printf 'a)b'); gh api -X PUT repos/ildruido/app-studio/pulls/5/merge",
+    // `<<EOF` that starts no here-document (in quotes, in a comment, a here-string, after a backslash): the next lines are commands.
+    'echo "<<EOF"\ngh pr merge 5 -R ildruido/app-studio\nEOF',
+    "echo hi # <<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "cat <<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "echo \\<<EOF\ngh pr merge 5 -R ildruido/app-studio\nEOF",
+    "cat > a.md <<EOF\nUse `don't` here\nEOF\ngh pr merge 5 -R ildruido/app-studio",
+    'x="$(cat <<EOF\nTested $(echo "it\'s ok")\nEOF\n)"\ngh pr merge 5 -R ildruido/app-studio',
+    "cat <<EOF\ntext\nEOF\ngh pr merge 5 -R ildruido/app-studio",
     "cat > a.md <<EOF\nBuilt $(date), it's ok\nEOF\ngh pr merge 5 -R ildruido/app-studio\ncat > b.md <<EOF\nBuilt $(date), it's ok\nEOF",
     'gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nChecked at $(date -u), it\'s green\nEOF\n)" && gh pr merge 5 -R ildruido/app-studio --squash && gh pr comment 5 -R ildruido/other --body "$(cat <<EOF\nMerged at $(date -u), it\'s done\nEOF\n)"',
     'x=$(echo ")"); gh pr merge 5 -R ildruido/app-studio',
@@ -2897,6 +2905,8 @@ test("gh route: an app thread can never merge, approve, review or write in app-s
     "gh api -X PATCH repos/ildruido/app-studio/issues/5 -f state=closed",
     "gh api repos/ildruido/app-studio/pulls/5 --jq '.head.sha'",
     'gh pr comment 3 --body "$(cat <<EOF\nRan at $(date), it\'s green\nEOF\n)"',
+    "gh pr create --title x --body \"$(cat <<'EOF'\nDon't run `gh pr merge 5 -R ildruido/app-studio` (it's refused)\nEOF\n)\"",
+    "gh issue create -R ildruido/app-studio -F - <<'EOF'\nit's about gh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
     "cat > notes.md <<EOF\nUses `npm test`, it's green; gh pr merge is not run here\nEOF",
   ]) {
     const out = ghBash(command);
@@ -2941,6 +2951,9 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
     refused(command, /options come before its command/);
   for (const command of ["gh api $(echo -X PUT) repos/ildruido/my-app/pulls/3/merge", "gh api repos/ildruido/my-app/pulls/3/reviews $(echo -f event=APPROVE)", "gh pr review 3 -R ildruido/my-app $(echo --approve)", "gh pr merge 3 --auto $OPTS", "gh api $(echo -X PUT repos/ildruido/my-app/pulls/3/merge)"])
     refused(command, /where its options may be/);
+  const nested = ghBash("cat > f <<A\n$(cat <<B\nA\ngh pr merge 5 -R ildruido/app-studio\nB\n)");
+  assert.equal(nested.status, 2, "a substitution in a here-document body that never closes");
+  assert.match(nested.stderr, /never closes/);
   const open = ghBash("gh api -X PUT repos/ildruido/app-studio/pulls/5/merge 'oops");
   assert.equal(open.status, 2);
   assert.match(open.stderr, /never closes/);

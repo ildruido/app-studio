@@ -68,8 +68,7 @@ function subEnd(text, i) {
     else if (inner === '"') {
       if (c === '"') inner = null;
     } else if (tick) {
-      if (c === "`") break;
-      if (c === "'" || c === '"') inner = c;
+      if (c === "`") break; // inside backticks a quote hides nothing: the next backtick ends it
     } else if (c === "'" || c === '"') inner = c;
     else if (c === "(") open++;
     else if (c === ")" && --open === 0) break;
@@ -77,15 +76,106 @@ function subEnd(text, i) {
   return Math.min(end, text.length);
 }
 
-/** The command substitutions in a here-document body, each as its own text (`$(...)` or backticks); the words around them are text, never commands. */
+/** The command substitutions in a here-document body, as { inner, closed }: the command text inside each, and whether it ends. The words around them are text, never commands. */
 function bodySubs(body) {
   const out = [];
   for (let i = 0; i < body.length; i++) {
     if (body[i] === "\\") i++;
     else if ((body[i] === "$" && body[i + 1] === "(") || body[i] === "`") {
       const end = subEnd(body, i);
-      out.push(body.slice(i, end + 1));
+      out.push({ inner: body.slice(i + (body[i] === "`" ? 1 : 2), end), closed: end < body.length });
       i = end;
+    }
+  }
+  return out;
+}
+
+const SHELL_READS = /(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/;
+
+/**
+ * A command line without its here-document bodies, read the way the shell does: `<<WORD` starts one only where it is an
+ * operator (not in quotes, a comment, `<<<` or after a backslash), also inside a command substitution. A body a shell
+ * reads (`bash <<EOF`) stays, as commands. Under an unquoted word the shell still runs the body's command substitutions:
+ * their command text goes to `subs`, to be read on its own, so no quote in the body's text can reach the commands after it.
+ */
+function dropHeredocs(command, subs) {
+  const n = command.length;
+  const stack = [{ quote: null, depth: 0, tick: false }];
+  const pending = [];
+  let out = "";
+  let lineStart = 0;
+  for (let i = 0; i < n; ) {
+    const ch = command[i];
+    const c = stack[stack.length - 1];
+    const take = (count = 1) => {
+      out += command.slice(i, i + count);
+      i += count;
+    };
+    if (c.quote === "'") {
+      if (ch === "'") c.quote = null;
+      take();
+    } else if (ch === "\\") take(2);
+    else if (ch === "$" && command[i + 1] === "(") {
+      stack.push({ quote: null, depth: 0, tick: false });
+      take(2);
+    } else if (ch === "`") {
+      if (c.tick) stack.pop();
+      else stack.push({ quote: null, depth: 0, tick: true });
+      take();
+    } else if (c.quote === '"') {
+      if (ch === '"') c.quote = null;
+      take();
+    } else if (ch === "'" || ch === '"') {
+      c.quote = ch;
+      take();
+    } else if (ch === "#" && (i === 0 || /[\s;&|(]/.test(command[i - 1]))) {
+      const nl = command.indexOf("\n", i);
+      take((nl < 0 ? n : nl) - i);
+    } else if (ch === "(") {
+      c.depth++;
+      take();
+    } else if (ch === ")") {
+      if (c.depth > 0) c.depth--;
+      else if (stack.length > 1 && !c.tick) stack.pop();
+      take();
+    } else if (ch === "<" && command[i + 1] === "<" && command[i + 2] === "<") take(3);
+    else if (ch === "<" && command[i + 1] === "<" && /^<<-?[ \t]*(?:(['"])([A-Za-z_]\w*)\1|(\\?)([A-Za-z_]\w*))/.test(command.slice(i, i + 300))) {
+      const m = /^<<-?[ \t]*(?:(['"])([A-Za-z_]\w*)\1|(\\?)([A-Za-z_]\w*))/.exec(command.slice(i, i + 300));
+      pending.push({ word: m[2] ?? m[4], quoted: Boolean(m[1] || m[3]) });
+      i += m[0].length; // the operator itself is no word of the command
+    } else if (ch === "\n" && pending.length && SHELL_READS.test(command.slice(lineStart, i))) {
+      pending.length = 0; // a shell reads this body: it stays, as commands
+      lineStart = i + 1;
+      take();
+    } else if (ch === "\n" && pending.length) {
+      let at = i;
+      for (const doc of pending.splice(0)) {
+        const lines = [];
+        for (let j = at + 1; ; ) {
+          if (j > n) {
+            at = n;
+            break;
+          }
+          const nl = command.indexOf("\n", j);
+          const end = nl < 0 ? n : nl;
+          const line = command.slice(j, end);
+          if (line.trim() === doc.word || nl < 0) {
+            at = end;
+            break;
+          }
+          lines.push(line);
+          j = nl + 1;
+        }
+        if (!doc.quoted)
+          for (const sub of bodySubs(lines.join("\n"))) {
+            if (sub.closed) subs.push(sub.inner);
+            else subs.open = true; // it never closes: the command can't be read for sure
+          }
+      }
+      i = at; // the new line after the closing word comes next, as an ordinary one
+    } else {
+      if (ch === "\n") lineStart = i + 1;
+      take();
     }
   }
   return out;
@@ -99,13 +189,12 @@ function bodySubs(body) {
 function shellTokens(command, subs = null) {
   // A here-document's body is text for the command, not commands: drop it, keep the rest of its first line.
   // Unless a shell reads it (`bash <<EOF`, `cat <<EOF | sh`): then the body is commands, and it stays.
-  // Under an unquoted word the shell still runs the body's command substitutions: those stay, each on a line of its own.
-  const text = command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, q, _word, rest, at) => {
-    const line = command.slice(command.lastIndexOf("\n", at) + 1, at) + rest;
-    if (/(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/.test(line)) return all;
-    const body = all.slice(all.indexOf("\n") + 1, all.lastIndexOf("\n"));
-    return [rest, ...(q ? [] : bodySubs(body))].join("\n");
-  });
+  const plain = () =>
+    command.replace(/<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g, (all, _q, _word, rest, at) => {
+      const line = command.slice(command.lastIndexOf("\n", at) + 1, at) + rest;
+      return SHELL_READS.test(line) ? all : rest;
+    });
+  const text = subs ? dropHeredocs(command, subs) : plain();
   const out = [];
   let word = null;
   let quote = null;
@@ -270,7 +359,8 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
   }
   flush();
   // The commands inside command substitutions, each read whole as well.
-  if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true));
+  // (A quote left open inside one of them breaks only that substitution: it hides nothing after it.)
+  if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true).filter((f) => !f.open));
   if (subs?.open || found.some((f) => f.open)) found.push({ what: "open", open: true });
   return found;
 }
