@@ -454,6 +454,8 @@ function kindOf(tail, method) {
   if (dim[0]) return "unsure";
   if (t[0] === "contents") return "write";
   if (!["pulls", "git", "merges"].includes(t[0])) return null; // no word after `issues/`, say, can turn it into a merge or a write
+  // GitHub has no PATCH that merges, switches on auto-merge or reviews a PR: editing `pulls/$N` is none of them.
+  if (t[0] === "pulls" && method === "PATCH") return null;
   // A PR number in a variable is fine when plain words follow it; anything else can't be placed.
   return t[0] === "pulls" && tail.length >= 3 && dim[1] && !dim.slice(2).some(Boolean) ? exact() : "unsure";
 }
