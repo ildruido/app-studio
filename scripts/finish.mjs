@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appFacing } from "./branch-gate.mjs";
+import { gh } from "./gh-actions.mjs";
 import { allChanges, cmp } from "./release.mjs";
 import { lastRegression, missingScenarios, regressionDue, regressionSet, requiredScenarios, uncoveredFiles } from "./scenario-cover.mjs";
 import { readResult } from "./live-check.mjs";
@@ -168,16 +169,16 @@ export function liveResult(facts, req, direct = "") {
   return req.result ? req.result === "pass" : null;
 }
 
-const tool = (name, args) => `${name} ${JSON.stringify(args)}`;
+const tool = (name, args) => `${name} ${JSON.stringify(args)}`; // for the remaining non-GitHub tools (send_later, subscribe_pr_activity)
 
 export const FACTS_HELP = [
   "Collect the PR's raw state (no interpretation) and write it to .git/finish-facts.json:",
-  '  { "state": "open|closed", "merged": true|false, "draft": true|false, "mergeable": true|false|null, "labels": ["..."],',
+  '  { "state": "open|closed", "merged": true|false, "draft": true|false, "mergeable": true|false|null, "labels": ["..."], "sha": "<full head commit>",',
   '    "jobs": { "tier": "...", "tests": "...", "gate": "...", "queue": "...", "check": "..." }, "queue": "turn|wait|none",',
   '    "live": { "id": "lc-...", "verdict": "pass|fail" } }',
-  "  - state, merged, draft, mergeable, labels: mcp__github__pull_request_read method get",
-  "  - jobs: CI has two jobs, `tests` and `check`. Read them with mcp__github__pull_request_read method get_check_runs (pending while running, missing = pending); jobs.check is the `check` job's conclusion. For tier and tests use the steps of job `tests`, for gate and queue the steps of job `check` (mcp__github__actions_get method get_workflow_job, steps list): each step's conclusion (success, failure, skipped); if the steps cannot be read, use the job's conclusion for each of its steps",
-  "  - queue: mcp__github__pull_request_read method get_comments; the newest comment containing <!-- merge-queue:turn --> is turn, <!-- merge-queue:wait --> is wait, none if neither",
+  `  - state, merged, draft, mergeable, labels, sha (the PR's head commit, written out in full): gh api repos/<owner>/<repo>/pulls/<n> (the fields state, merged, draft, mergeable, labels[].name, head.sha)`,
+  "  - jobs: CI has two jobs, `tests` and `check`. Read them with gh api repos/<owner>/<repo>/commits/<head sha>/check-runs, exactly that and nothing added (no filter, no query), after the last push: the merge gate accepts only that read (pending while running, missing = pending); jobs.check is the `check` job's conclusion. For tier and tests use the steps of job `tests`, for gate and queue the steps of job `check` (gh api repos/<owner>/<repo>/actions/jobs/<the check run's id>, field steps): each step's conclusion (success, failure, skipped); if the steps cannot be read, use the job's conclusion for each of its steps",
+  "  - queue: gh api 'repos/<owner>/<repo>/issues/<n>/comments?per_page=100' (on a PR with over 100 comments, read the last page); the newest comment containing <!-- merge-queue:turn --> is turn, <!-- merge-queue:wait --> is wait, none if neither",
   "  - live: the same comments; the newest one containing <!-- live-check-result:ID:VERDICT --> gives id and verdict (leave out when there is none). Only the marker, never the result text.",
 ].join("\n");
 
@@ -195,7 +196,7 @@ export function decide(ctx) {
   if (!pr) {
     return {
       type: "do",
-      steps: [tool("mcp__github__create_pull_request", { ...R, title: st.inputs.title, head: st.branch, base: "main", draft: true, body: prBody(st) })],
+      steps: [gh.createPr(R, { title: st.inputs.title, head: st.branch, base: "main", draft: true, body: prBody(st) })],
       text: "Open the PR.",
       then: "node scripts/finish.mjs next --pr <the new PR number>",
     };
@@ -206,8 +207,8 @@ export function decide(ctx) {
       local: "record-pr",
       update: { prSetup: true },
       steps: [
-        tool("mcp__github__issue_write", { ...R, method: "update", issue_number: pr, assignees: [owner] }),
-        tool("mcp__github__update_pull_request", { ...R, pullNumber: pr, reviewers: [owner] }),
+        gh.assign(R, pr, owner),
+        gh.requestReview(R, pr, owner),
         tool("mcp__claude-code-remote__subscribe_pr_activity", { ...R, pullNumber: pr }),
         tool("mcp__claude-code-remote__send_later", { delay_minutes: 3, initiation: "own_followup", message: `Check-in on PR #${pr}: run ${then} after collecting the facts.` }),
       ],
@@ -238,16 +239,16 @@ export function decide(ctx) {
   const jobs = facts.jobs ?? {};
   const job = (n) => jobs[n] ?? "pending";
   if (job("tier") === "failure" || job("tests") === "failure")
-    return { type: "fix", text: `CI's ${job("tests") === "failure" ? "tests" : "tier"} job failed. Read its log (mcp__github__get_job_logs; the summary is the failing step's last lines), fix the cause, then run node scripts/finish.mjs push --message "fix: <what>".` };
+    return { type: "fix", text: `CI's ${job("tests") === "failure" ? "tests" : "tier"} job failed. Read its log (gh api repos/<owner>/<repo>/actions/jobs/<the failing job's id>/logs; the summary is the failing step's last lines), fix the cause, then run node scripts/finish.mjs push --message "fix: <what>".` };
 
   if (facts.draft) {
-    if (st.kind === "internal") return { type: "do", steps: [tool("mcp__github__update_pull_request", { ...R, pullNumber: pr, draft: false })], text: "An internal PR needs no live check: mark it ready (CI starts now, once: drafts skip CI).", then };
+    if (st.kind === "internal") return { type: "do", steps: [gh.markReady(R, pr)], text: "An internal PR needs no live check: mark it ready (CI starts now, once: drafts skip CI).", then };
     // A record with no branch check is not in the merge queue (#385): it is marked ready without waiting for a turn.
     const needsBranch = Array.isArray(st.record.checks.branch) && st.record.checks.branch.length;
-    if (!needsBranch) return { type: "do", steps: [tool("mcp__github__update_pull_request", { ...R, pullNumber: pr, draft: false })], text: `The record needs no branch check (${st.record.checks.branch.none}): mark it ready; it does not wait in the merge queue.`, then };
+    if (!needsBranch) return { type: "do", steps: [gh.markReady(R, pr)], text: `The record needs no branch check (${st.record.checks.branch.none}): mark it ready; it does not wait in the merge queue.`, then };
     if (facts.queue !== "turn") return { type: "wait", text: facts.queue === "wait" ? "Waiting in the merge queue behind another PR that needs a live check. Its QUEUE-TURN comment wakes you. If this PR fixes something the live check or the gate itself needs, add the label `queue-first` and start the merge-queue workflow by hand (workflow_dispatch): it goes to the front." : "Waiting for the merge queue's comment (QUEUE-TURN or QUEUE-WAIT); it is posted when the PR opens and when `main` moves; if it is missing, start the merge-queue workflow by hand (workflow_dispatch)." };
     if (!st.request || st.request.fp !== ctx.appFp || (st.request.cat ?? ctx.catHash) !== ctx.catHash) return { type: "local", local: "branch-request", text: st.request ? "The app-facing changes or the scenarios under test changed since the last request: a new run is needed." : "Our turn in the queue: requesting the branch live check." };
-    if (ctx.result === true) return { type: "do", update: { livePass: st.request.id }, steps: [tool("mcp__github__update_pull_request", { ...R, pullNumber: pr, draft: false })], text: `Branch live check ${st.request.id} passed: mark the PR ready.`, then };
+    if (ctx.result === true) return { type: "do", update: { livePass: st.request.id }, steps: [gh.markReady(R, pr)], text: `Branch live check ${st.request.id} passed: mark the PR ready.`, then };
     if (ctx.result === false) return { type: "fix", text: `Branch live check ${st.request.id} failed. Read the result text, fix the cause, then run node scripts/finish.mjs push --message "fix: <what>"; a new request follows by itself once the app-facing changes or the scenarios it tests differ (a scenario fix counts). If nothing in them needs to change, hand back with the result text.` };
     if (now - st.request.at > LIVE_WAIT_MINUTES * 60000) return { type: "fix", text: `Branch live check ${st.request.id} got no result in ${LIVE_WAIT_MINUTES} minutes: it failed (never started or timed out). Hand back and say so.` };
     return { type: "wait", text: `Waiting for branch live check ${st.request.id}. CI comments the result on this PR (a <!-- live-check-result:... --> marker), which wakes you: collect the facts and run next. No result by the check-in counts as failed.` };
@@ -256,19 +257,19 @@ export function decide(ctx) {
   if (["tier", "tests", "gate", "queue", "check"].some((n) => job(n) === "pending")) return { type: "wait", text: `CI is running on PR #${pr}. Its result wakes you (or the check-in).` };
   if (job("queue") === "failure") return { type: "wait", text: "Not this PR's turn in the merge queue yet; its QUEUE-TURN comment wakes you." };
   if (job("gate") === "failure" && st.kind !== "internal")
-    return { type: "do", steps: [tool("mcp__github__update_pull_request", { ...R, pullNumber: pr, draft: true })], text: "CI's branch gate finds no passing live check for the PR's current app-facing changes: back to draft for a new run.", then };
+    return { type: "do", steps: [gh.convertToDraft(R, pr)], text: "CI's branch gate finds no passing live check for the PR's current app-facing changes: back to draft for a new run.", then };
 
   const labels = facts.labels ?? [];
   const mergeOk = job("check") === "success" && facts.mergeable !== false;
   if (ctx.verdictProblems?.length) return { type: "fix", text: `Not merging PR #${pr}: ${blockedText(ctx.verdictProblems)}. Do that, then node scripts/finish.mjs push --message "chore: review and QA results".` };
-  const merge = tool("mcp__github__merge_pull_request", { ...R, pullNumber: pr, merge_method: "squash" });
+  const merge = gh.merge(R, pr, facts.sha ?? "<head sha>");
   if (ctx.tier === "owner") {
     if (labels.includes("owner-ok")) {
       if (mergeOk) return { type: "do", steps: [merge], text: "Owner OK and green: merge.", then };
       return { type: "fix", text: `PR #${pr} has owner-ok but check is ${job("check")}${facts.mergeable === false ? " and it is not mergeable" : ""}. Read the check job's summary; fix and push, or hand back.` };
     }
     if (st.ownerOk && st.ownerOk.fp === ctx.ownFp)
-      return { type: "do", steps: [tool("mcp__github__issue_write", { ...R, method: "update", issue_number: pr, labels: [...labels, "owner-ok"] })], text: "The App-Studio Owner already OK'd these changes (only main or the version moved since): add owner-ok again without asking.", then };
+      return { type: "do", steps: [gh.addLabel(R, pr, "owner-ok")], text: "The App-Studio Owner already OK'd these changes (only main or the version moved since): add owner-ok again without asking.", then };
     const again = st.ownerOk ? " The PR's own changes changed since the last OK, so it is needed again." : "";
     return {
       type: "ask",
@@ -277,7 +278,7 @@ export function decide(ctx) {
     };
   }
   if (mergeOk) return { type: "do", steps: [merge], text: `Tier ${ctx.tier}, green and mergeable: merge.`, then };
-  if (!st.autoMerge) return { type: "do", update: { autoMerge: true }, steps: [tool("mcp__github__enable_pr_auto_merge", { ...R, pullNumber: pr, mergeMethod: "SQUASH" })], text: `Tier ${ctx.tier}: switch on auto-merge (squash). If the repo refuses, merge once check is green.`, then };
+  if (!st.autoMerge) return { type: "do", update: { autoMerge: true }, steps: [gh.autoMerge(R, pr)], text: `Tier ${ctx.tier}: switch on auto-merge (squash). If the repo refuses, merge once check is green.`, then };
   return { type: "wait", text: `Tier ${ctx.tier}, auto-merge on: waiting for GitHub to merge.` };
 }
 
@@ -480,7 +481,7 @@ function liveRequest(st, where) {
 function liveSteps(st, req) {
   const { owner } = ownerRepo();
   return [
-    tool("mcp__github__pull_request_review_write", { owner, repo: SCRATCH.repo, pullNumber: SCRATCH.requests, method: "create", event: "COMMENT", body: req.text }),
+    gh.postReview({ owner, repo: SCRATCH.repo }, SCRATCH.requests, req.text),
     tool("mcp__claude-code-remote__send_later", { delay_minutes: 60, initiation: "own_followup", message: `Live check ${req.id}: read studio-scratch #${SCRATCH.results} yourself (newest review with LIVE-CHECK-RESULT and id ${req.id}, saved to ${LIVE_FILE}), collect the facts and run node scripts/finish.mjs next --facts .git/finish-facts.json --live-result ${LIVE_FILE} (it reports the timeout).` }),
   ];
 }
@@ -531,14 +532,14 @@ export function rearm(d, pr, R = ownerRepo()) {
   const liveId = d.type === "wait" ? /live check (lc-[a-z0-9-]+)/.exec(d.text)?.[1] : null;
   // A pending live check: the thread reads the result on studio-scratch #72 itself, so a missed relay costs one check-in, never a stall.
   const read = liveId ? [
-    tool("mcp__github__pull_request_read", { owner: R.owner, repo: SCRATCH.repo, pullNumber: SCRATCH.results, method: "get_reviews" }),
+    gh.reviews({ owner: R.owner, repo: SCRATCH.repo }, SCRATCH.results),
     `Save the body of the newest review that contains LIVE-CHECK-RESULT with "id: ${liveId}" to ${LIVE_FILE} (write the file empty if there is none).`,
   ] : [];
   const then = `node scripts/finish.mjs next --facts .git/finish-facts.json${liveId ? ` --live-result ${LIVE_FILE}` : ""}`;
   const step = tool("mcp__claude-code-remote__send_later", { delay_minutes: 3, initiation: "own_followup", message: `Check-in on PR #${pr}: collect the facts${liveId ? `, read the live-check result on studio-scratch #${SCRATCH.results} yourself` : ""} and run ${then}. Stop re-arming once it says DONE.` });
   // A pending live check also pokes the queue workflow, whose run relays the runner's result onto the PR (the runner's answer on
   // studio-scratch fires no event of its own).
-  const poke = d.type === "wait" && /live check/.test(d.text) ? [tool("mcp__github__actions_run_trigger", { ...R, method: "run_workflow", workflow_id: "merge-queue.yml", ref: "main" })] : [];
+  const poke = d.type === "wait" && /live check/.test(d.text) ? [gh.runWorkflow(R, "merge-queue.yml")] : [];
   return { ...d, steps: [...(d.steps ?? []), ...read, ...poke, step], rearmed: true };
 }
 
