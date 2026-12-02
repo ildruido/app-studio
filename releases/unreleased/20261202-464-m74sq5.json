@@ -1,0 +1,34 @@
+{
+  "id": "20261202-464-m74sq5",
+  "date": "2026-12-02",
+  "bump": "patch",
+  "summary": "The merge gate and the write block also judge GitHub calls made through the gh command line, so they fire again in threads without the built-in GitHub tools",
+  "kind": "internal",
+  "refs": {
+    "issues": [
+      464
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [
+    "After the next harness-sync, a merge, auto-merge, approval or file write that Claude makes through the gh command line gets the same rules as before: never in app-studio, never a merge or approval in an Owner-merged repo, no API file writes to the app's repo, and no merge of the app's PR before its checks were read and are green.",
+    "A merge through gh must name the commit it merges; the hook's message gives the exact calls. A gh call whose target the hook can't read is refused with the reason."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "internal change, apps never receive it"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
+    "A gh call hidden inside a script file or another program (node -e, python) is not seen: the hook reads the shell command only",
+    "The canary still fails until fix 3; build-feature/merge.md and finish.mjs still name the old tools until fix 2"
+  ]
+}
