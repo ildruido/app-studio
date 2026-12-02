@@ -377,7 +377,8 @@ function hook(mode, top) {
   // The first line says which checkout the loader ran from: a thread that moves app-studio to a branch (live check, #227) shows the branch version here.
   const log = [`loader ${loaderVersion()}`, `${mode} exit=${status}`];
   // A merge refusal keeps its message in the log too (one line), so a check can read what the hook said without a file the thread saves (#449).
-  if (mode === "merge" && status === 2 && err.length) log.push(`merge message: ${String(err).replace(/\s+/g, " ").trim().slice(0, 400)}`);
+  // A merge through gh runs in the Bash (`commit`) hook, the old merge tool in the `merge` hook (#464).
+  if ((mode === "merge" || mode === "commit") && status === 2 && err.length) log.push(`${mode} message: ${String(err).replace(/\s+/g, " ").trim().slice(0, 400)}`);
   let note = "";
   try {
     if (mode === "test") {

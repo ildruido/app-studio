@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { fetchPrevious, judge, logSince, makeApp, nativeLoad, nextDue, parseHistory, renderStatus } from "./canary.mjs";
+import { alarmTitle, fetchPrevious, judge, logSince, makeApp, MERGE_COMMAND, nativeLoad, nextDue, parseHistory, renderStatus } from "./canary.mjs";
 
 const root = resolve(fileURLToPath(import.meta.url), "../..");
 const STARTUP = "Studio harness loaded from app-studio. No repo here has the harness yet.";
@@ -23,11 +23,25 @@ test("each missing piece of evidence fails with its own reason", () => {
   assert.equal(judge({ startup: `PreToolUse hook error: ${STARTUP}`, logLines: LOG }).ok, true);
   // Refused (exit 2) but with some other message: the gate that refused is not the merge gate.
   const other = [...LOG.slice(0, 3), "2026-11-27T05:00:02.000Z merge message: something else"];
-  assert.match(judge({ startup: STARTUP, logLines: other }).reasons[0], /no `merge message:` line/);
+  assert.match(judge({ startup: STARTUP, logLines: other }).reasons[0], /no `message:` line/);
   // No refusal line at all.
   assert.match(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) }).reasons[0], /merge gate/);
   // The message line alone is not enough: the exit line must be there too.
   assert.equal(judge({ startup: STARTUP, logLines: [LOG[0], LOG[1], LOG[3]] }).checks.merge, "fail");
+});
+
+test("a merge refused by the Bash hook (the gh route) passes the same way", () => {
+  const gh = [LOG[0], LOG[1], "2026-11-27T05:00:02.000Z commit exit=2", `2026-11-27T05:00:02.000Z commit message: ${REFUSAL}`];
+  assert.deepEqual(judge({ startup: STARTUP, logLines: gh }).checks, { startup: "pass", hooks: "pass", merge: "pass" });
+});
+
+test("the alarm title names the check that failed, not the loader", () => {
+  assert.match(alarmTitle(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) })), /^\[canary\] .*merge gate did not refuse/);
+  assert.match(alarmTitle(judge({ startup: "", logLines: LOG })), /start-up message was not shown/);
+  assert.doesNotMatch(alarmTitle(judge({ startup: STARTUP, logLines: LOG.slice(0, 2) })), /loads the harness/);
+  // Nothing at all: the harness did not load; that must never read as "the canary is broken".
+  assert.match(alarmTitle(judge({ startup: "", logLines: [] })), /the harness did not load/);
+  assert.match(alarmTitle({ checks: {}, reasons: ["could not be determined: step 4: no gh command"] }), /a check could not be made: step 4: no gh command/);
 });
 
 test("log lines before the start are ignored", () => {
@@ -43,9 +57,10 @@ test("the throwaway app makes the real merge gate refuse through the loader, and
   const env = { ...process.env, STUDIO_HOOK_LOG: log };
   const hook = (mode, input) => spawnSync(process.execPath, [join(root, "scripts/studio-env.mjs"), "hook", mode, top], { input: JSON.stringify(input), encoding: "utf8", env });
   assert.equal(hook("commit", { tool_input: { command: "ls" } }).status, 0);
-  const m = hook("merge", { tool_name: "mcp__github__merge_pull_request", tool_input: { owner: "ildruido", repo: "app-studio", pullNumber: 1 } });
-  assert.equal(m.status, 2);
-  assert.match(readFileSync(log, "utf8"), / merge exit=2\n.* merge message: Blocked: nobody changes app-studio/);
+  // The merge a thread really attempts: through the gh command line (the old merge tool is only a backstop).
+  const g = hook("commit", { tool_name: "Bash", tool_input: { command: MERGE_COMMAND }, cwd: join(top, "app-studio") });
+  assert.equal(g.status, 2, g.stderr);
+  assert.match(readFileSync(log, "utf8"), / commit exit=2\n.* commit message: Blocked: nobody changes app-studio/);
   const run = (args) => spawnSync(process.execPath, [join(root, "scripts/canary.mjs"), ...args], { encoding: "utf8", env });
   const f = (n, t) => (writeFileSync(join(top, n), t), join(top, n));
   writeFileSync(join(top, "mark"), "2000-01-01T00:00:00.000Z");
