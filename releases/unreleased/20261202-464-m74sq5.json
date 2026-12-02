@@ -9,7 +9,7 @@
       464
     ],
     "ideas": [],
-    "pr": null
+    "pr": 466
   },
   "appCreator": [
     "After the next harness-sync, a merge, auto-merge, approval or file write that Claude makes through the gh command line gets the same rules as before: never in app-studio, never a merge or approval in an Owner-merged repo, no API file writes to the app's repo, and no merge of the app's PR before its checks were read and are green.",
