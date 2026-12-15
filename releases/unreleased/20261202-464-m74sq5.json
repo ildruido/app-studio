@@ -41,7 +41,7 @@
     "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
     "Known limits, not judged: gh hidden in a script file, another program (node -e, python), a gh alias, a variable ($G pr merge) or text fed to a shell by a pipe or here-string; gh behind a wrapper this check does not know, unless `api` or `pr` follows it; obfuscated $'\\x..' escapes; a here-document inside $(...) closed on a line that only starts with its closing word",
     "Four ways past the guards that only happen on purpose are left for after 1.0 (#469): a backslash inside the word gh, brace expansion, arguments fed to gh by a pipe, and a merge whose body comes from --input with another sha on the command line",
-    "The second round (a shell behind a wrapper, the word gh among another command's arguments) was not re-run by the independent reviewer or in studio-scratch yet",
+    "The second round (a shell behind a wrapper, the word gh among another command's arguments) was re-run by the independent reviewer at b8c92cb, not yet in studio-scratch; what it found left over is in #469",
     "Same as the old tool route, not widened here: non-GET calls to app-studio other than merges, reviews and file writes; file writes, gh repo sync and merge-upstream in an Owner-merged repo",
     "The canary still fails until fix 3; build-feature/merge.md and finish.mjs still name the old tools until fix 2"
   ]
