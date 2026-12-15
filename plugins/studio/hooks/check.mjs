@@ -96,8 +96,46 @@ function bodySubs(body) {
 }
 
 const SHELL_READS = /(^|[;&|(])\s*(\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/;
-// The gate's own reading also sees a shell behind a prefix word (`sudo sh <<EOF`, `then bash <<EOF`).
-const SHELL_READS_BODY = /(^|[;&|({])\s*((sudo|env|time|nohup|command|exec|then|do|else|!)\s+(-\S+\s+)*|\w+=\S*\s+)*(\S*\/)?((ba|da|z|k)?sh|eval|source|\.)(\s|$)/;
+const SHELL_NAME = /^(.*[\\/])?((ba|da|z|k)?sh|eval|source|\.)$/;
+// Words that run the command written after them (`timeout 60 gh ...`): each with the options of its own that take a
+// value, and how many words of its own (`words`: a duration, say) come before that command.
+const WRAPPERS = {
+  sudo: { valued: ["-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-R", "--chroot", "-T", "--command-timeout", "-U", "--other-user", "-r", "--role", "-t", "--type"] },
+  doas: { valued: ["-u", "-C"] },
+  env: { valued: ["-u", "--unset", "-C", "--chdir"] },
+  time: { valued: ["-f", "--format", "-o", "--output"] },
+  timeout: { valued: ["-s", "--signal", "-k", "--kill-after"], words: 1 },
+  nice: { valued: ["-n", "--adjustment"] },
+  ionice: { valued: ["-c", "--class", "-n", "--classdata", "-p", "--pid"] },
+  stdbuf: { valued: ["-i", "--input", "-o", "--output", "-e", "--error"] },
+  xargs: { valued: ["-I", "-n", "--max-args", "-P", "--max-procs", "-L", "--max-lines", "-d", "--delimiter", "-a", "--arg-file", "-E", "-s", "--max-chars"] },
+  exec: { valued: ["-a"] },
+  nohup: {},
+  setsid: {},
+  command: {},
+  builtin: {},
+  chronic: {},
+  unbuffer: {},
+};
+// Shell words a command may follow, and the ones that take options and assignments of their own (`declare -x GH_REPO=...`).
+const KEYWORDS = new Set(["{", "!", "then", "do", "else", "if", "elif", "while", "until", "export", "declare", "typeset", "readonly", "local"]);
+const baseName = (word) => `${word ?? ""}`.split(/[\\/]/).pop();
+
+/**
+ * True when a shell reads the here-document that starts on this line (its text outside quotes), so its body is commands:
+ * the shell is the command itself (`bash <<EOF`), or stands anywhere behind a keyword or a wrapper
+ * (`then bash <<EOF`, `sudo -u app bash <<EOF`, `timeout 60 bash <<EOF`).
+ */
+function shellReadsBody(line) {
+  for (const part of line.split(/[;&|()]/)) {
+    const ws = part.trim().split(/\s+/).filter(Boolean);
+    while (ws.length && (KEYWORDS.has(ws[0]) || /^[A-Za-z_]\w*=/.test(ws[0]))) ws.shift();
+    if (!ws.length) continue;
+    if (SHELL_NAME.test(ws[0])) return true;
+    if (Object.hasOwn(WRAPPERS, baseName(ws[0])) && ws.slice(1).some((w) => SHELL_NAME.test(w))) return true;
+  }
+  return false;
+}
 
 /**
  * A command line without its here-document bodies, read the way the shell does: `<<WORD` starts one only where it is an
@@ -159,7 +197,7 @@ function dropHeredocs(command, subs) {
       if (m) pending.push({ word: m[2] ?? m[4], quoted: Boolean(m[1] || m[3]), tabs: /^<<-/.test(m[0]) });
       else subs.open = true;
       i += m ? m[0].length : 2; // the operator itself is no word of the command
-    } else if (ch === "\n" && pending.length && SHELL_READS_BODY.test(c.bare)) {
+    } else if (ch === "\n" && pending.length && shellReadsBody(c.bare)) {
       pending.length = 0; // a shell reads this body: it stays, as commands
       c.bare = "";
       take();
@@ -325,7 +363,38 @@ function folderFrom(from, to) {
   return { path: resolve(from.path ?? "/", t) };
 }
 
-const PREFIX_WORDS = new Set(["{", "!", "then", "do", "else", "if", "elif", "while", "until", "sudo", "command", "exec", "time", "nohup", "env", "export", "xargs", "declare", "typeset", "readonly", "local"]);
+/**
+ * The command text a shell is handed as an option: `bash -c '...'`, with its other options in any form (`-cx`, `-xc`,
+ * `-euo pipefail -c`). { script } when there is one, { hidden: true } when its options can't be read, else {}.
+ */
+function shellScript(ws) {
+  let c = false;
+  for (let i = 1; i < ws.length; i++) {
+    const w = ws[i];
+    if (w === "--") return c && ws[i + 1] !== undefined ? { script: ws[i + 1] } : {};
+    if (/^--(rcfile|init-file)$/.test(w)) i++;
+    else if (/^[-+][A-Za-z]+$/.test(w)) {
+      if (w[0] === "-" && w.includes("c")) c = true;
+      i += (w.match(/[oO]/g) ?? []).length; // `-o pipefail`, `-O extglob`: each takes the next word
+    } else if (/^--[a-z-]+$/.test(w)) continue;
+    else if (/^[-+]./.test(w)) return { hidden: true }; // options only the shell can expand (`-$FLAGS`)
+    else return c ? { script: w } : {};
+  }
+  return {};
+}
+
+/** The command text `su` hands to a shell (`su -c '...'`, `su app -lc '...'`, `--command=...`), or undefined. */
+function suScript(ws) {
+  for (let i = 1; i < ws.length; i++) {
+    const long = /^--(session-)?command(=([\s\S]*))?$/.exec(ws[i]);
+    if (long) return long[2] !== undefined ? long[3] : ws[i + 1];
+    if (/^-[A-Za-z]*c$/.test(ws[i])) return ws[i + 1];
+  }
+  return undefined;
+}
+
+/** True for a command text this check cannot read: nothing but variables and command substitutions. */
+const unreadableScript = (script) => /^(\s|\$\(\.\.\.\)|\$\{?[\w@*#?!-]+\}?|\$\{[^}]*\})+$/.test(script) && /\S/.test(script);
 const isCd = (word) => /^(cd|pushd)$/.test(`${word ?? ""}`.split(/[\\/]/).pop());
 const GIT_VALUE_OPTIONS = new Set(["-c", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 
@@ -343,49 +412,118 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
   let exported = null; // GIT_DIR set for the commands that follow (`export GIT_DIR=...`, or an assignment on its own)
   let exportedRepo = null; // GH_REPO set the same way: the repository gh uses for `{owner}/{repo}` and `gh pr`
   let words = [];
+  // A command text handed to a shell (`bash -c`, `eval`, `su -c`, `env -S`): read as commands, or marked when it can't be.
+  const read = (script) => {
+    if (typeof script !== "string" || !script.trim()) return;
+    // Only variables and command substitutions: what it runs can't be read. The gh rules refuse it (ghGate).
+    if (keep && unreadableScript(script)) found.push({ what: "open", open: true, hidden: true });
+    else if (depth < 3) found.push(...gitWrites(script, here, depth + 1, keep));
+    else if (keep && /\bgh\b/i.test(script)) found.push({ what: "open", open: true, deep: true }); // nested deeper than this check reads, naming gh
+  };
   const flush = () => {
-    let ws = words;
+    const ws = words;
     words = [];
+    simple(ws, true);
+  };
+  /** One command, as its words. `top`: it stands in the command line itself, so its `cd` and its assignments last. */
+  const simple = (all, top = false) => {
+    let ws = all;
     let gitDir = exported;
     let ghRepo = exportedRepo;
     let from = here;
-    while (ws.length && (PREFIX_WORDS.has(ws[0]) || /^[A-Za-z_]\w*=/.test(ws[0]))) {
-      if (ws[0].startsWith("GIT_DIR=")) gitDir = folderFrom(here, ws[0].slice(8));
-      if (ws[0].startsWith("GH_REPO=")) ghRepo = ws[0].slice(8);
-      if (ws[0] === "env" && /^(-C|--chdir)$/.test(ws[1] ?? "")) from = folderFrom(here, ws[2]);
-      else if (ws[0] === "env" && ws[1]?.startsWith("--chdir=")) from = folderFrom(here, ws[1].slice(8));
+    // Past the words a command may follow: keywords, assignments, and wrappers with their own options and words.
+    for (;;) {
+      const first = ws[0];
+      if (first === undefined) break;
+      if (/^[A-Za-z_]\w*=/.test(first)) {
+        if (first.startsWith("GIT_DIR=")) gitDir = folderFrom(here, first.slice(8));
+        if (first.startsWith("GH_REPO=")) ghRepo = first.slice(8);
+        ws = ws.slice(1);
+        continue;
+      }
+      const wrapper = Object.hasOwn(WRAPPERS, baseName(first)) ? WRAPPERS[baseName(first)] : null;
+      if (!wrapper && !KEYWORDS.has(first)) break;
+      const env = baseName(first) === "env";
       ws = ws.slice(1);
-      while (ws[0]?.startsWith("-")) ws = ws.slice(/^(-C|--chdir|-u|--unset)$/.test(ws[0]) ? 2 : 1);
+      while (ws[0]?.startsWith("-") && ws[0] !== "-") {
+        const opt = ws[0];
+        if (opt === "--") {
+          ws = ws.slice(1);
+          break;
+        }
+        // `env -S 'gh api ...'`: env splits the text into the command it runs.
+        const split = env ? /^(?:-[A-Za-z]*S|--split-string(?:=|$))([\s\S]*)$/.exec(opt) : null;
+        if (split) {
+          read([split[1] || ws[1], ...ws.slice(split[1] ? 1 : 2)].join(" "));
+          return;
+        }
+        if (env && /^(-C|--chdir)$/.test(opt)) from = folderFrom(here, ws[1]);
+        else if (env && opt.startsWith("--chdir=")) from = folderFrom(here, opt.slice(8));
+        ws = ws.slice(wrapper?.valued?.includes(opt) ? 2 : 1);
+      }
+      if (wrapper?.words) ws = ws.slice(wrapper.words);
     }
     if (!ws.length) {
-      exported = gitDir;
-      exportedRepo = ghRepo;
+      if (top) {
+        exported = gitDir;
+        exportedRepo = ghRepo;
+      }
       return;
     }
-    const name = ws[0].split(/[\\/]/).pop();
+    const name = baseName(ws[0]);
     if (name === "popd") {
-      here = pushed.pop() ?? here;
+      if (top) here = pushed.pop() ?? here;
       return;
     }
     if (name === "cd" || name === "pushd") {
       const to = ws.slice(1).find((w) => !/^-[LPe@]*$/.test(w) && w !== "--");
+      if (!top) return;
       if (name === "pushd") pushed.push(here);
       here = folderFrom(here, to ?? "~");
       return;
     }
-    if (depth < 3 && (name === "eval" || /^(ba|da|z|k)?sh$/.test(name))) {
-      const at = name === "eval" ? 0 : ws.findIndex((w, i) => i > 0 && /^-[a-z]*c$/.test(w));
-      const script = name === "eval" ? ws.slice(1).join(" ") : at > 0 ? ws[at + 1] : null;
-      if (script) found.push(...gitWrites(script, here, depth + 1, keep));
-      return;
+    if (name === "eval") return read(ws.slice(1).join(" "));
+    if (/^(ba|da|z|k)?sh$/.test(name)) {
+      const shell = shellScript(ws);
+      if (shell.hidden && keep) found.push({ what: "open", open: true, hidden: true });
+      return read(shell.script);
     }
-    if (keep && (name === "eval" || /^(ba|da|z|k)?sh$/.test(name)) && /\bgh\b/i.test(ws.join(" "))) {
-      found.push({ what: "open", open: true, deep: true }); // a script nested deeper than this check reads, naming gh
+    if (name === "su") return read(suScript(ws));
+    if (name === "watch") {
+      let i = 1;
+      while (ws[i]?.startsWith("-")) i += /^(-n|--interval)$/.test(ws[i]) ? 2 : 1;
+      return read(ws.slice(i).join(" "));
+    }
+    if (name === "find") {
+      // `find ... -exec <command> ;`: each command it runs is read like any other.
+      for (let i = 1; i < ws.length; i++) {
+        if (!/^-(exec|execdir|ok|okdir)$/.test(ws[i])) continue;
+        let end = i + 1;
+        while (end < ws.length && ws[end] !== ";" && ws[end] !== "+") end++;
+        simple(ws.slice(i + 1, end));
+        i = end;
+      }
       return;
     }
     // A GitHub call through the gh command line: kept with its folder, for the merge and write rules (ghAction).
-    const h = ws.findIndex((w) => /(^|[\\/])gh(\.exe)?$/i.test(w));
-    if (h >= 0) found.push({ what: "gh", dir: from, args: ws.slice(h + 1), ghRepo });
+    if (/^gh(\.exe)?$/i.test(name)) {
+      found.push({ what: "gh", dir: from, args: ws.slice(1), ghRepo });
+      return;
+    }
+    // Behind a command this check does not know as a wrapper (`mytool bash -c '...'`, `mytool gh api ...`): a shell handed
+    // a command text is still read, and `gh` is a call only when its own command follows it (`gh api`, `gh pr`), so the
+    // word gh among another command's arguments (`grep gh -rn .`, `apt install gh -y`) is no call.
+    for (let i = 1; i < ws.length; i++) {
+      const word = baseName(ws[i]);
+      if (/^(ba|da|z|k)?sh$/.test(word) && ws.slice(i + 1).some((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w))) {
+        simple(ws.slice(i));
+        break;
+      }
+      if (/^gh(\.exe)?$/i.test(word) && /^(api|pr)$/.test(ws[i + 1] ?? "")) {
+        found.push({ what: "gh", dir: from, args: ws.slice(i + 1), ghRepo });
+        break;
+      }
+    }
     const g = ws.findIndex((w) => /(^|[\\/])git(\.exe)?$/.test(w));
     if (g < 0) return;
     let dir = from;
@@ -425,7 +563,7 @@ function gitWrites(cmd, start, depth = 0, keep = false) {
   flush();
   // The commands inside command substitutions, each read whole as well.
   // (A quote left open inside one of them breaks only that substitution: it hides nothing after it.)
-  if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true).filter((f) => !f.open || f.deep));
+  if (subs && depth < 3) for (const body of subs) found.push(...gitWrites(body, here, depth + 1, true).filter((f) => !f.open || f.deep || f.hidden));
   // Nested deeper than this check reads: refused when what is left unread names gh.
   if (subs && depth >= 3 && subs.some((body) => /\bgh\b/i.test(body))) found.push({ what: "open", open: true, deep: true });
   if (subs?.open || found.some((f) => f.open)) found.push({ what: "open", open: true });
@@ -737,6 +875,8 @@ async function ghGate(cmd, cwd, transcript) {
   const mine = originRepo();
   // Read with command substitutions kept in their words, so a call that holds one is still judged whole.
   const calls = gitWrites(cmd, { path: base }, 0, true);
+  if (calls.some((w) => w.hidden))
+    block("Blocked: this command names gh and starts a shell (`bash -c`, `sh -c`, `eval`, `su -c`) on a text made only of a variable or a command substitution, so this check can't read which GitHub calls it makes. Write the commands out in the text, or write the GitHub call as its own command, then run it again.");
   if (calls.some((w) => w.deep))
     block("Blocked: this command names gh inside commands nested deeper than this check reads, so it can't tell which GitHub calls it makes. Write the GitHub call as its own command, then run it again.");
   if (calls.some((w) => w.open))
