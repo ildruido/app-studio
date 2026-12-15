@@ -3022,6 +3022,229 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
   }
 });
 
+test("gh route: a gh call inside a shell started by a wrapper is judged like any other (#464, independent review finding 1)", () => {
+  install(app, studio);
+  gitApp("http://local_proxy@127.0.0.1:1234/git/ildruido/my-app");
+  fillProfile();
+  setOwnerMerged("`ildruido/content`");
+  const M = "gh api -X PUT repos/ildruido/app-studio/pulls/5/merge";
+  for (const command of [
+    // The review's own four forms.
+    `timeout 60 bash -c '${M}'`,
+    "echo 5 | xargs -I {} sh -c 'gh api -X PUT repos/ildruido/app-studio/pulls/{}/merge'",
+    `bash -cx '${M}'`,
+    `bash -ce '${M}'`,
+    // The wrappers named with it, and the ones the Owner listed, each with its option forms.
+    `timeout -s KILL 60 sh -c '${M}'`,
+    `timeout --signal=KILL -k 5 60 bash -c '${M}'`,
+    `timeout --foreground 1m bash -cx '${M}'`,
+    `nice bash -c '${M}'`,
+    `nice -n 10 sh -c '${M}'`,
+    `su -c '${M}'`,
+    `su app -c '${M}'`,
+    `su - app -lc '${M}'`,
+    `su --command='${M}' app`,
+    `find . -name '*.md' -exec sh -c '${M}' \;`,
+    `find . -maxdepth 1 -execdir bash -c '${M}' {} +`,
+    `find . -name x -exec ${M} \;`,
+    `env bash -c '${M}'`,
+    `env -i bash -c '${M}'`,
+    `env A=1 B=2 sh -c '${M}'`,
+    `env -u HOME bash -cx '${M}'`,
+    `env -S '${M}'`,
+    `env -S "bash -c '${M}'"`,
+    `nohup bash -c '${M}' &`,
+    `nohup sh -c '${M}' > out.log 2>&1 &`,
+    `ls | xargs -n 1 -P 2 sh -c '${M}' _`,
+    `ls | xargs -0 bash -c '${M}'`,
+    `xargs -a list.txt -I % sh -c '${M}'`,
+    `bash -xc '${M}'`,
+    `bash -x -c '${M}'`,
+    `bash -euo pipefail -c '${M}'`,
+    `bash -ceuo pipefail '${M}'`,
+    `bash -o pipefail -c '${M}'`,
+    `bash --norc -c '${M}'`,
+    `bash --rcfile /dev/null -c '${M}'`,
+    `bash -c -- '${M}'`,
+    `bash +x -c '${M}'`,
+    `sh -cx '${M}'`,
+    `sh -ec '${M}'`,
+    `/bin/sh -cx '${M}'`,
+    `zsh -c '${M}'`,
+    `sudo -u app bash -c '${M}'`,
+    `sudo -E sh -cx '${M}'`,
+    `setsid bash -c '${M}'`,
+    `stdbuf -oL bash -c '${M}'`,
+    `stdbuf -o L sh -c '${M}'`,
+    `time -p bash -c '${M}'`,
+    `command bash -c '${M}'`,
+    `exec sh -c '${M}'`,
+    `ionice -c 3 bash -c '${M}'`,
+    `eval "${M}"`,
+    `eval ${M}`,
+    `timeout 60 eval '${M}'`,
+    `watch -n 5 ${M}`,
+    // Wrappers on top of each other, and a shell inside a shell.
+    `nohup timeout 60 env A=1 bash -cx '${M}'`,
+    `timeout 60 bash -c "sh -c '${M}'"`,
+    `out=$(timeout 60 bash -c '${M}')`,
+    `if timeout 60 bash -c '${M}'; then echo ok; fi`,
+    // A wrapper this check does not know: a shell handed a command text is still read, and so is a plain gh call.
+    `mytool --fast bash -c '${M}'`,
+    `mytool --fast ${M}`,
+    // The wrapper runs gh itself.
+    `timeout 60 ${M}`,
+    `timeout -k 5 60 ${M}`,
+    `nice -n 10 ${M}`,
+    `nohup ${M} &`,
+    `env A=1 ${M}`,
+    `sudo -u app ${M}`,
+    `stdbuf -oL ${M}`,
+    "echo 5 | xargs gh pr merge -R ildruido/app-studio",
+    "echo 5 | xargs -I {} gh api -X PUT repos/ildruido/app-studio/pulls/{}/merge",
+    "timeout 60 gh pr review 5 --approve -R ildruido/app-studio",
+    // A here-document a shell reads behind a wrapper is commands.
+    `timeout 60 bash <<'EOF'\n${M}\nEOF`,
+    `sudo -u app bash <<EOF\n${M}\nEOF`,
+    `nohup env A=1 sh <<EOF\n${M}\nEOF`,
+    `while bash <<EOF\n${M}\nEOF\ndo sleep 1; done`,
+    `nice -n 5 bash -s <<'EOF'\n${M}\nEOF`,
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /nobody changes app-studio from an app Project/, command);
+  }
+  // The other rules reach the inner command too: an Owner-merged repo, and this app's own repo.
+  for (const command of [
+    "timeout 60 bash -c 'gh api -X PUT repos/ildruido/content/pulls/3/merge -f merge_method=squash'",
+    "echo 3 | xargs -I {} sh -c 'gh api -X PUT repos/ildruido/content/pulls/{}/merge'",
+    "bash -cx 'gh pr merge 3 -R ildruido/content --squash'",
+    "nohup sh -ce 'gh api repos/ildruido/content/pulls/3/reviews -f event=APPROVE' &",
+    "env A=1 bash -c 'gh pr review 3 --approve -R ildruido/content'",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /only the App Creator merges in /, command);
+  }
+  for (const command of ["timeout 60 bash -c 'gh api -X PUT repos/ildruido/my-app/contents/a.txt -f message=x -f content=eA=='", "bash -cx 'gh api repos/{owner}/{repo}/git/trees -f base_tree=abc'"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /don't write files to this app's repo through the GitHub API/, command);
+  }
+  const merge = ghBash("timeout 60 sh -cx 'gh api -X PUT repos/ildruido/my-app/pulls/5/merge -f merge_method=squash'");
+  assert.equal(merge.status, 2);
+  assert.match(merge.stderr, /does not name the commit it merges/);
+  // An inner command that names gh and can't be read for sure is refused with that reason (the review's fourth form).
+  for (const command of [
+    `bash -c "$(cat <<'EOF'\n${M}\nEOF\n)"`,
+    `timeout 60 bash -c "$(cat <<'EOF'\n${M}\nEOF\n)"`,
+    `CMD='${M}'; bash -c "$CMD"`,
+    `CMD='${M}'; timeout 60 sh -cx "$CMD"`,
+    `CMD='${M}'; eval "$CMD"`,
+    `CMD='${M}'; eval $CMD`,
+    `CMD='${M}'; su -c "$CMD"`,
+    `CMD='${M}'; env -S "$CMD"`,
+    `eval "$(echo ${M})"`,
+    "bash -c \"${CMD}\" # then gh",
+    `F=-c; bash -$F '${M}'`,
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /text made only of a variable or a command substitution/, command);
+  }
+  // The other direction: the same wrappers around reads, comments and calls outside the rules pass.
+  for (const command of [
+    "timeout 60 bash -c 'gh api repos/ildruido/app-studio/pulls/5'",
+    "echo 5 | xargs -I {} sh -c 'gh api repos/ildruido/app-studio/pulls/{}'",
+    "bash -cx 'gh api repos/ildruido/app-studio/issues/5/comments -f body=hello'",
+    "bash -ce 'gh api repos/ildruido/app-studio/commits/abc1234/check-runs'",
+    "bash -euo pipefail -c 'gh api repos/ildruido/my-app/pulls/5 --jq .head.sha'",
+    "nohup sh -c 'gh api -X PUT repos/ildruido/other/pulls/5/merge' &",
+    "env A=1 bash -c 'gh pr view 5 -R ildruido/app-studio'",
+    "env -S 'gh api repos/ildruido/app-studio/pulls/5'",
+    "su -c 'gh api repos/ildruido/content/pulls/3'",
+    "nice -n 10 sh -c 'gh api repos/ildruido/content/pulls/3/reviews -f event=COMMENT -f body=hi'",
+    "find . -name '*.json' -exec sh -c 'gh api repos/ildruido/app-studio/issues -f title=idea -f body=text' \;",
+    "timeout 60 gh api repos/ildruido/app-studio/pulls/5",
+    "timeout 60 gh api -X DELETE repos/ildruido/app-studio/pulls/5/ccr/auto_merge",
+    "timeout 60 bash <<'EOF'\ngh api repos/ildruido/app-studio/pulls/5\nEOF",
+    "sudo -u app bash <<EOF\ngh api repos/ildruido/content/issues/3/comments -f body=x\nEOF",
+    "timeout 60 cat > notes.md <<'EOF'\ngh api -X PUT repos/ildruido/app-studio/pulls/5/merge\nEOF",
+    "timeout 60 bash -c 'echo \"gh api -X PUT repos/ildruido/app-studio/pulls/5/merge\"'",
+    "bash -c 'echo \"$(date)\"; gh api repos/ildruido/app-studio/pulls/5'",
+    "bash -c \"$(cat <<'EOF'\necho hello\nEOF\n)\"",
+    "eval \"$(ssh-agent -s)\"",
+    "bash -c \"$CMD\"",
+    "watch -n 5 gh api repos/ildruido/my-app/commits/abc1234/check-runs",
+    "mytool --fast bash -c 'gh api repos/ildruido/app-studio/pulls/5'",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+  // The git rule reads the same wrappers: a push to app-studio from inside one is refused too.
+  const clone = join(mkdtempSync(join(tmpdir(), "studio-wrap-")), "app-studio");
+  mkdirSync(clone, { recursive: true });
+  spawnSync("git", ["-C", clone, "init", "-q"]);
+  spawnSync("git", ["-C", clone, "remote", "add", "origin", "https://github.com/ildruido/app-studio.git"]);
+  for (const command of [`timeout 60 bash -c 'cd ${clone} && git push'`, `bash -cx 'cd ${clone} && git push'`, `nice sh -ce 'git -C ${clone} push'`]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /nobody changes app-studio/, command);
+  }
+});
+
+test("gh route: the word gh among another command's arguments is no call; gh as the command still is (#464, independent review finding 4)", () => {
+  install(app, studio);
+  gitApp("http://local_proxy@127.0.0.1:1234/git/ildruido/my-app");
+  for (const command of [
+    // The review's list.
+    "grep gh -rn .",
+    "grep -rn gh plugins/*.mjs",
+    'grep -c gh "$f"',
+    "rg gh --type js",
+    "git log --grep gh -5",
+    "apt install gh -y",
+    "grep -rn gh plugins/",
+    "apt-get install -y gh",
+    // The same family.
+    "sudo apt install gh -y",
+    "sudo apt-get install gh --no-install-recommends",
+    "brew upgrade gh --quiet",
+    "which gh $EXTRA",
+    "command -v gh",
+    "type gh 2>/dev/null",
+    "man gh --help",
+    "ls ~/.config/gh/*.yml",
+    "timeout 60 grep gh -rn .",
+    "bash -c 'grep gh -rn .'",
+    "find . -name gh -print",
+    "echo gh $VERSION",
+    "for f in gh git; do command -v $f; done",
+    "case $tool in gh) echo yes ;; esac",
+    'grep -rn "gh api -X PUT" docs/*.md',
+    "git log --grep 'gh -R' -- $FILES",
+  ]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+  // The other direction: where gh is the command being run, alone or behind a wrapper, it is judged as before.
+  for (const command of ["gh -R ildruido/app-studio pr merge 3", "timeout 60 gh -R ildruido/app-studio pr merge 3", "sudo gh -X PUT api repos/ildruido/app-studio/pulls/3/merge", "env A=1 gh --method=PUT api repos/ildruido/my-app/contents/a.md", "bash -cx 'gh -R ildruido/app-studio pr merge 3'"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /options come before its command/, command);
+  }
+  for (const command of ['gh "$c" merge 5 -R ildruido/my-app', "nohup gh $(echo pr) merge 5 -R ildruido/my-app"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /its command can't be read/, command);
+  }
+  for (const command of ["grep -q x f && gh api -X PUT repos/ildruido/app-studio/pulls/5/merge", "apt install gh -y; gh pr merge 5 -R ildruido/app-studio", "mytool gh api -X PUT repos/ildruido/app-studio/pulls/5/merge", "mytool /usr/bin/gh pr merge 5 -R ildruido/app-studio"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /nobody changes app-studio from an app Project/, command);
+  }
+});
+
 test("gh route: owner-merged repos refuse merge, auto-merge and approval; a comment review is fine", () => {
   install(app, studio);
   gitApp();
