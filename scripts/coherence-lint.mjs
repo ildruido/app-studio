@@ -17,6 +17,8 @@
 //      template has (sections moved to harness.md kept stale pointers; found by the 2026-11-27 coherence review)
 //  10. a model described by strength ("a strong model", "the strongest model the session offers") in a shipped file:
 //      use one of the three roles, so the "Models" table decides which model that is
+//  11. no instruction, skill, template or script names an mcp__github__ tool (threads reach GitHub through `gh api`; the hooks'
+//      old matchers and the tests are the only places the names stay, as a backstop)
 // Run: node scripts/coherence-lint.mjs      (COHERENCE_ROOT lets the test run it over a planted tree)
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -187,6 +189,15 @@ const BY_STRENGTH = /\b(?:strong|stronger|weaker|cheaper|bigger|smaller|faster) 
 for (const f of textFiles(["plugins", "packs"]).filter((f) => f.endsWith(".md"))) {
   readFileSync(f, "utf8").split("\n").forEach((line, i) => {
     if (BY_STRENGTH.test(line)) hit(`${rel(f)}:${i + 1}`, `describes a model by strength; name the role ("the standard thread model", "the review model", "the strongest model"): ${line.trim().slice(0, 100)}`);
+  });
+}
+
+// 11. GitHub is reached through gh, never a built-in tool name (#464)
+for (const f of textFiles(["plugins", "packs", "scripts", "docs"])) {
+  const r = rel(f);
+  if (/^plugins\/studio\/hooks\//.test(r) || /\.test\.mjs$/.test(r) || /^docs\/(audits|archive)\//.test(r) || r === "scripts/coherence-lint.mjs") continue;
+  readFileSync(f, "utf8").split("\n").forEach((line, i) => {
+    if (/mcp__github__/.test(line)) hit(`${r}:${i + 1}`, `names a built-in GitHub tool; use the gh api call (scripts/gh-actions.mjs): ${line.trim().slice(0, 100)}`);
   });
 }
 

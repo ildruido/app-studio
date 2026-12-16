@@ -11,6 +11,7 @@
 //        the exact label change and the single trail comment (intake.md section 4), as calls to make word for word.
 // Facts file: {"issues":[{number,title,labels:[name],created_at,body}], "prs":[{number,title,files?:[path]}]} (open ones only).
 import { readFileSync } from "node:fs";
+import { gh } from "./gh-actions.mjs";
 import { pathToFileURL } from "node:url";
 
 const IDEA = ["harness-idea", "studio-backlog"];
@@ -91,15 +92,14 @@ export function table(facts, now = Date.now()) {
   return lines.join("\n");
 }
 
-const call = (tool, args) => `${tool} ${JSON.stringify(args)}`;
 
 export function collectHelp() {
   return [
     `Collect the raw queue (no interpretation) and write it to ${FACTS_FILE}:`,
-    "1. " + call("mcp__github__list_issues", { ...REPO, state: "OPEN", labels: ["studio-backlog"], perPage: 100 }),
-    "2. " + call("mcp__github__list_issues", { ...REPO, state: "OPEN", labels: ["harness-idea"], perPage: 100 }),
-    "3. " + call("mcp__github__list_pull_requests", { ...REPO, state: "open", perPage: 30 }),
-    `Write {"issues":[{number,title,labels,created_at,body}...from 1 and 2],"prs":[{number,title}...from 3]} to ${FACTS_FILE}, then run: node scripts/coordinator.mjs next --facts ${FACTS_FILE}`,
+    "1. " + gh.listIssues(REPO, "studio-backlog"),
+    "2. " + gh.listIssues(REPO, "harness-idea"),
+    "3. " + gh.listPrs(REPO),
+    `Write {"issues":[{number,title,labels,created_at,body}...from 1 and 2, skipping any entry that has a pull_request field],"prs":[{number,title}...from 3]} to ${FACTS_FILE}, then run: node scripts/coordinator.mjs next --facts ${FACTS_FILE}`,
   ].join("\n");
 }
 
@@ -113,21 +113,21 @@ export function triage(n, action, rest, facts, opts = {}) {
     if (imp && !IMPACT.includes(imp)) throw new Error(`--impact must be one of ${IMPACT.join(", ")}`);
     const labels = [...base, "studio-backlog", ...(imp ? [`impact:${imp}`] : keep)];
     const body = `Accepted (triage ${opts.date}). ${opts.why || "Why and what it depends on: add with --why."}${imp ? ` Impact: ${imp}.` : ""}${FOOTER}`;
-    return [call("mcp__github__issue_write", { ...REPO, method: "update", issue_number: n, labels }), call("mcp__github__add_issue_comment", { ...REPO, issue_number: n, body })].join("\n") + note;
+    return [gh.setLabels(REPO, n, labels), gh.comment(REPO, n, body)].join("\n") + note;
   }
   if (action === "merge") {
     const m = Number(rest[0]);
     if (!Number.isInteger(m) || m === n) throw new Error("merge needs the other issue number: triage <n> merge <m>");
     return [
-      call("mcp__github__add_issue_comment", { ...REPO, issue_number: m, body: `New evidence from #${n}: add one line of it here.${FOOTER}` }),
-      call("mcp__github__add_issue_comment", { ...REPO, issue_number: n, body: `Duplicate of #${m}.${FOOTER}` }),
-      call("mcp__github__issue_write", { ...REPO, method: "update", issue_number: n, state: "closed", state_reason: "duplicate", duplicate_of: m }),
+      gh.comment(REPO, m, `New evidence from #${n}: add one line of it here.${FOOTER}`),
+      gh.comment(REPO, n, `Duplicate of #${m}.${FOOTER}`),
+      gh.closeIssue(REPO, n, "duplicate"),
     ].join("\n");
   }
   if (action === "decline") {
     const reason = rest.join(" ").trim();
     if (!reason) throw new Error('decline needs a one-line reason: triage <n> decline "<reason>"');
-    return [call("mcp__github__add_issue_comment", { ...REPO, issue_number: n, body: `Declined: ${reason}${FOOTER}` }), call("mcp__github__issue_write", { ...REPO, method: "update", issue_number: n, state: "closed", state_reason: "not_planned" })].join("\n") + note;
+    return [gh.comment(REPO, n, `Declined: ${reason}${FOOTER}`), gh.closeIssue(REPO, n, "not_planned")].join("\n") + note;
   }
   throw new Error("action must be accept, merge or decline");
 }

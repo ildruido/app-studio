@@ -49,15 +49,18 @@ test("same impact: older first", () => {
 });
 test("triage accept relabels, keeps other labels, one trail comment", () => {
   const out = triage(4, "accept", [], FACTS, { impact: "safety", why: "Hurts reviews.", date: "2026-11-26" });
+  assert.match(out, /-X PUT repos\/ildruido\/app-studio\/issues\/4\/labels/);
   assert.match(out, /"labels":\["studio-backlog","impact:safety"\]/);
-  assert.equal(out.split("\n").filter((l) => l.startsWith("mcp__github__add_issue_comment")).length, 1);
+  assert.equal(out.split("\n").filter((l) => l.includes("/issues/4/comments")).length, 1);
+  assert.doesNotMatch(out, /mcp__/);
   assert.match(out, /Accepted \(triage 2026-11-26\)\. Hurts reviews\./);
   assert.throws(() => triage(4, "accept", [], FACTS, { impact: "x" }), /--impact/);
 });
 test("triage merge and decline leave exactly one comment on the closed issue", () => {
   const m = triage(4, "merge", ["1"], FACTS);
   assert.match(m, /Duplicate of #1/);
-  assert.match(m, /"duplicate_of":1/);
+  assert.match(m, /"state_reason":"duplicate"/);
+  assert.match(m, /^gh api -X POST repos\/ildruido\/app-studio\/issues\/1\/comments/);
   assert.throws(() => triage(4, "merge", [], FACTS));
   const d = triage(4, "decline", ["Out", "of", "scope"], FACTS);
   assert.match(d, /Declined: Out of scope/);
@@ -65,7 +68,8 @@ test("triage merge and decline leave exactly one comment on the closed issue", (
   assert.throws(() => triage(4, "decline", [], FACTS));
 });
 test("without facts it prints the calls; the CLI renders a table from a facts file", () => {
-  assert.match(collectHelp(), /list_issues/);
+  assert.match(collectHelp(), /gh api .*issues\?state=open&labels=harness-idea/);
+  assert.doesNotMatch(collectHelp(), /mcp__/);
   const dir = mkdtempSync(join(tmpdir(), "coord-"));
   const f = join(dir, "facts.json");
   writeFileSync(f, JSON.stringify(FACTS));

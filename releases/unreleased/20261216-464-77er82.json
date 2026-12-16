@@ -1,0 +1,31 @@
+{
+  "id": "20261216-464-77er82",
+  "date": "2026-12-16",
+  "bump": "patch",
+  "summary": "the coordinator script prints gh api calls and a lint keeps mcp__github__ names out of instructions, skills and scripts",
+  "kind": "internal",
+  "refs": {
+    "issues": [
+      464
+    ],
+    "ideas": [],
+    "pr": 471
+  },
+  "appCreator": [
+    "Nothing changes for apps."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "internal change, apps never receive it"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "A live run of the printed gh calls against GitHub (only their text is tested)"
+  ]
+}
