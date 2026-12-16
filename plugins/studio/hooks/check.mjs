@@ -851,6 +851,8 @@ function ghAction(call) {
     if (sub === "merge" && has("--disable-auto")) return null;
     const named = value("-R", "--repo");
     const url = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
+    // gh takes the repository from a PR's URL, whatever `-R` says: with both, this check can't be sure which one gh uses.
+    if (named !== undefined && url) return { text: `gh pr ${sub}`, unknown: "it names the repository twice, with `-R` and with the PR's URL; write only one of them" };
     const here = named !== undefined || url ? null : ghRepoHere(call);
     const repo = named !== undefined ? namedRepo(named) : url ? { owner: url[1], repo: url[2] } : (here.repos?.[0] ?? null);
     return {
@@ -858,7 +860,9 @@ function ghAction(call) {
       repo,
       repos: here?.repos,
       noRepo: here?.why,
-      pullNumber: url?.[3] ?? rest[0],
+      pullNumber: url?.[3] ?? `${rest[0] ?? ""}`.replace(/^#(?=\d+$)/, ""),
+      // A merge has to name the PR by its number (or its URL), so this check can read that PR's head and required checks.
+      form: sub === "merge" && !has("--auto") && !url && !/^#?\d+$/.test(rest[0] ?? "") ? "the merge call does not name the PR by its number (`gh pr merge <number> ...`; not a branch name, a variable or nothing), so this check can't read which PR it merges" : undefined,
       sha: value("--match-head-commit"),
       approves: sub === "review" && has("-a", "--approve"),
       text: `gh pr ${sub}`,
@@ -913,6 +917,7 @@ function ghAction(call) {
   let form;
   if (kind === "merge") {
     if (!/^\d+$/.test(tail[1] ?? "")) form = "the merge call does not write the PR number as a number (`pulls/<number>/merge`; not a variable), so this check can't read which PR it merges";
+    else if (/[?#]/.test(rest[0])) form = "the merge call carries a query string in its path, so this check can't read what GitHub is asked to merge; pass the fields in the command (`-f merge_method=squash -f sha=<head sha>`)";
     else if (input) form = "the merge call takes its body from a file (`--input`), so this check can't read which commit it merges; pass the fields in the command (`-f merge_method=squash -f sha=<head sha>`)";
     else if (fields.filter((f) => f.startsWith("sha=")).length > 1) form = "the merge call names the commit more than once, so this check can't tell which one GitHub merges; write `-f sha=<head sha>` once";
   }
@@ -1153,7 +1158,12 @@ if (mode === "commit") {
     process.stderr.write(`${HARNESS_MSG}\nJudged: ${judged}.\n`);
     process.exit(2);
   }
-  await ghGate(input.tool_input?.command, input.cwd, input.transcript_path);
+  // Anything unexpected while judging a gh call refuses it: a hook that crashes (exit 1) would let the call through.
+  try {
+    await ghGate(input.tool_input?.command, input.cwd, input.transcript_path);
+  } catch (e) {
+    block(`Blocked: this check failed while reading the GitHub calls in this command (${String(e?.message ?? e).slice(0, 160)}), so it can't apply the merge and write rules. Write the GitHub call as its own plain command and run it again; if it fails again, tell the App Creator and file a \`harness-idea\` issue.`);
+  }
   // Needs no dependencies: the health check uses Node built-ins only.
   if (!isCommit(input.tool_input?.command)) process.exit(0);
   const sync = join(root, ".claude", "studio", "studio-sync.mjs");

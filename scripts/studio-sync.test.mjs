@@ -3571,12 +3571,24 @@ test("gh route: merging this app's PR needs the commit named, and the gate reads
     [`gh api -X PUT ${R}/pulls/$N/merge -f merge_method=squash -f sha=${sha}`, /does not write the PR number as a number/],
     [`gh api -X PUT ${R}/pulls/7/merge --input body.json -f sha=${sha}`, /takes its body from a file/],
     [`gh api -X PUT ${R}/pulls/7/merge -F sha=fedcba9876543210fedcba9876543210fedcba98 -f sha=${sha}`, /names the commit more than once/],
+    [`gh api -X PUT "${R}/pulls/7/merge?sha=fedcba9876543210fedcba9876543210fedcba98" -f sha=${sha}`, /carries a query string in its path/],
+    [`gh pr merge claude/some-branch --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
+    [`gh pr merge --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
+    [`gh pr merge -R someone/else https://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`, /names the repository twice/],
   ]) {
     out = merge(command);
     assert.equal(out.status, 2, command);
     assert.match(out.stderr, why, command);
   }
   assert.deepEqual(ghCalls(), []);
+  for (const command of [`gh pr merge '#7' --squash --match-head-commit ${sha}`, `gh pr merge https://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`]) {
+    ghAnswers({ runs: [run("CI", "failure")] });
+    assert.match(merge(command).stderr, /not green: CI \(failure\)/, command);
+    assert.equal(ghCalls()[0], `api ${R}/pulls/7`, command);
+    ghAnswers({ runs: green });
+    assert.equal(merge(command).status, 0, command);
+  }
+  ghAnswers({ runs: green });
   // An answer the gate does not expect refuses; it never crashes.
   ghAnswers({ runs: [null] });
   out = merge();
