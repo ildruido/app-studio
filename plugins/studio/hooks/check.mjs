@@ -19,7 +19,7 @@
 // Exit code 2 sends the output back to Claude as a blocking error to fix.
 // Shared studio harness file: change it in app-studio, not in an app.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -621,6 +621,13 @@ function originRepo() {
   const m = /[/:]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/.exec((res.stdout ?? "").trim());
   return res.status === 0 && m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
 }
+// Used by the merge gate's reads from GitHub (#474); declared here because the old-tool route above the gh section uses them too.
+const GH_BUDGET_MS = 36000;
+const ghStarted = Date.now();
+const ghSaid = (res) => (`${res.stderr ?? ""}`.trim().split("\n")[0] || (res.error ? (res.error.code === "ENOENT" ? "the gh command line was not found" : res.error.code === "ETIMEDOUT" ? "GitHub took too long to answer" : String(res.error.message)) : `gh exited ${res.status}`)).slice(0, 200);
+/** The checks the gate read for the merge it is judging, for the hook log. */
+let checksRead = "";
+const PASSED = ["success", "skipped", "neutral"];
 const block = (msg) => {
   process.stderr.write(`${msg}\n`);
   process.exit(2);
@@ -689,15 +696,29 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
     block(`Merge blocked: merge this app's work through its pull request (\`gh api -X PUT repos/${owner}/${repo}/pulls/<number>/merge\`), so its checks and its review and QA results are judged.`);
   const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha }, route);
   if (verdict) {
+    const number = /^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>";
     block(
-      `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
-        `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
-        "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and merge that same commit: " +
-        `\`gh api -X PUT repos/${owner}/${repo}/pulls/${/^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>"}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`,
+      route === "gh"
+        ? `Merge blocked: ${verdict}. This check reads the checks of the commit the merge names itself, from GitHub, at the moment of the merge ` +
+            `(\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs\` shows what it reads). ` +
+            "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and name the PR's head commit: " +
+            `\`gh api -X PUT repos/${owner}/${repo}/pulls/${number}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`
+        : `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
+            `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
+            "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and merge that same commit: " +
+            `\`gh api -X PUT repos/${owner}/${repo}/pulls/${number}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`,
     );
   }
   const results = (await import("./verdict.mjs")).verdictProblems(root);
   if (results.length) block(`Merge blocked: the review and QA results don't cover this commit.\n${results.map((r) => `- ${r}`).join("\n")}`);
+  // An allowed merge through gh leaves one line in the hook log: what was merged and the checks this hook read for it (#474).
+  if (route === "gh" && kind === "merge" && checksRead) {
+    try {
+      appendFileSync(process.env.STUDIO_HOOK_LOG || "/tmp/studio-hooks.log", `${new Date().toISOString()} merge allowed: ${owner}/${repo}#${pullNumber ?? "?"} at ${sha}, checks read from GitHub by the gate: ${checksRead}\n`);
+    } catch {
+      // The log must never break a hook.
+    }
+  }
 }
 
 if (mode === "merge") {
@@ -927,23 +948,134 @@ async function ghGate(cmd, cwd, transcript) {
   }
 }
 
-/** Why the merge must wait, or "" when the latest check read (after the last push) is all green. */
+// ---- What the merge gate reads from GitHub itself (#474) ----
+// No transcript and no file a session writes is involved, so the answer can't be missing, stale or hand-made.
+// The hook must answer well inside its own time limit (a hook that times out lets the call through), so every read
+// shares one budget: one retry per read while there is time, then a clean refusal.
+/** One GET through the gh command line (the thread's own sign-in, so a private repo reads like a public one). Returns { body } or { error, http }. */
+function ghGet(path) {
+  let res;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const left = GH_BUDGET_MS - (Date.now() - ghStarted);
+    if (left < 1000) return { error: res ? ghSaid(res) : "GitHub took too long to answer" };
+    res = spawnSync("gh", ["api", path], { encoding: "utf8", timeout: Math.min(9000, left), maxBuffer: 32 * 1024 * 1024 });
+    if (res.status === 0) break;
+    // An answer from GitHub that says no (not found, no access) is final; only a failed connection is tried again.
+    if (/HTTP 4\d\d/.test(`${res.stderr ?? ""}`)) break;
+  }
+  if (res.status !== 0) return { error: ghSaid(res), http: Number(/HTTP (\d{3})/.exec(`${res.stderr ?? ""}`)?.[1]) || null };
+  try {
+    return { body: JSON.parse(res.stdout) };
+  } catch {
+    return { error: "GitHub's answer was not JSON" };
+  }
+}
+
+/** Every check run of a commit, all pages. Returns { runs } or { error }. */
+function readCheckRuns(R, sha) {
+  const runs = [];
+  for (let page = 1; page <= 10; page++) {
+    const got = ghGet(`${R}/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    if (got.error) return got;
+    if (!Array.isArray(got.body?.check_runs)) return { error: "GitHub's answer holds no list of check runs" };
+    runs.push(...got.body.check_runs);
+    if (!got.body.check_runs.length || runs.length >= Number(got.body.total_count ?? 0)) return { runs };
+  }
+  return { error: "the commit has more than 1000 check runs" };
+}
+
+
+/**
+ * Why a merge through gh must wait, or "" when it may go: read from GitHub at the moment of the merge.
+ * Which checks count: those the rulesets of the PR's base branch require, each one's latest run, a skipped one counted
+ * as passed (as GitHub does). A repository whose rulesets require none, or whose rulesets can't be read (GitHub answers
+ * 403 or 404, as for a private repository on a plan without rulesets), has every check of the commit counted instead.
+ */
+function ghMergeVerdict(pr, sha) {
+  if (![pr.owner, pr.repo].every((x) => /^[\w.-]+$/.test(`${x ?? ""}`))) return "the owner or the repository name in the merge call can't be read";
+  const R = `repos/${pr.owner}/${pr.repo}`;
+  const unread = (what, got) => `this check could not read ${what} from GitHub (${got.error}), so the PR's checks can't be confirmed. Nothing was merged; try again when GitHub answers, or tell the App Creator what it said`;
+  // The PR: its head (the commit named must be it) and its base branch (whose rulesets say which checks are required).
+  let base = null;
+  if (/^\d+$/.test(`${pr.pullNumber ?? ""}`)) {
+    const pull = ghGet(`${R}/pulls/${pr.pullNumber}`);
+    if (pull.error) return unread(`PR #${pr.pullNumber} of ${pr.owner}/${pr.repo}`, pull);
+    const head = `${pull.body?.head?.sha ?? ""}`.toLowerCase();
+    if (!head) return unread(`PR #${pr.pullNumber} of ${pr.owner}/${pr.repo}`, { error: "GitHub's answer names no head commit" });
+    if (!head.startsWith(sha)) return `the commit the merge names (${sha.slice(0, 12)}) is not the head of PR #${pr.pullNumber} (${head.slice(0, 12)}): something was pushed since. Read the PR again and judge the checks of its head commit`;
+    base = pull.body?.base?.ref ?? null;
+  }
+  let required = [];
+  if (base) {
+    const rules = ghGet(`${R}/rules/branches/${base.split("/").map(encodeURIComponent).join("/")}?per_page=100`);
+    if (rules.error && ![403, 404].includes(rules.http)) return unread(`the rules of ${base}`, rules);
+    for (const rule of Array.isArray(rules.body) ? rules.body : [])
+      if (rule?.type === "required_status_checks") for (const c of rule.parameters?.required_status_checks ?? []) if (c?.context && !required.includes(c.context)) required.push(c.context);
+  }
+  const got = readCheckRuns(R, sha);
+  if (got.error) return unread(`the checks of ${sha.slice(0, 12)}`, got);
+  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's, supersedes the older one.
+  const latest = new Map();
+  for (const r of got.runs) {
+    const prev = latest.get(r.name);
+    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
+  }
+  const state = (r) => (r.status === "completed" ? r.conclusion : r.status);
+  if (!required.length) {
+    checksRead = `no ruleset names required checks, so every check counts: ${[...latest.values()].map((r) => `${r.name}=${state(r)}`).join(", ")}`;
+    return runsVerdict(got.runs);
+  }
+  // A required check can also be reported as a commit status (an outside service): read those only when one is not among the check runs.
+  const found = new Map(required.filter((n) => latest.has(n)).map((n) => [n, state(latest.get(n))]));
+  if (found.size < required.length) {
+    const st = ghGet(`${R}/commits/${sha}/status?per_page=100`);
+    if (st.error) return unread(`the statuses of ${sha.slice(0, 12)}`, st);
+    for (const x of st.body?.statuses ?? []) if (required.includes(x.context) && !found.has(x.context)) found.set(x.context, x.state === "pending" ? "in_progress" : x.state);
+  }
+  checksRead = `required by the rules of ${base}: ${required.map((n) => `${n}=${found.get(n) ?? "missing"}`).join(", ")}`;
+  const names = (list) => list.map((n) => `"${n}"`).join(", ");
+  const missing = required.filter((n) => !found.has(n));
+  if (missing.length) return `the rules of ${base} require ${names(required)}, and ${names(missing)} ${missing.length === 1 ? "has" : "have"} not run on ${sha.slice(0, 12)} (not started yet, or this PR's workflows never start ${missing.length === 1 ? "it" : "them"})`;
+  const pending = required.filter((n) => ["queued", "in_progress", "waiting", "requested", "pending"].includes(found.get(n)));
+  if (pending.length) return `required checks still running: ${pending.join(", ")}`;
+  const red = required.filter((n) => !PASSED.includes(found.get(n)));
+  if (red.length) return `required checks not green: ${red.map((n) => `${n} (${found.get(n)})`).join(", ")}. Open the red check, fix what it reports and push`;
+  if (![...latest.values()].some((r) => r.conclusion === "success") && ![...found.values()].includes("success")) return "no check has passed yet (all were skipped)";
+  return "";
+}
+
+/** Why a list of check runs is not all green, or "" when it is. Every check counts. */
+function runsVerdict(runs) {
+  if (!Array.isArray(runs) || !runs.length) return "the PR has no checks yet (they may not have started)";
+  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's,
+  // supersedes the older one (the higher id is newer; without ids, GitHub lists the newest first).
+  const latest = new Map();
+  for (const r of runs) {
+    const prev = latest.get(r.name);
+    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
+  }
+  runs = [...latest.values()];
+  const pending = runs.filter((r) => r.status !== "completed").map((r) => r.name);
+  if (pending.length) return `checks still running: ${pending.join(", ")}`;
+  const red = runs.filter((r) => !PASSED.includes(r.conclusion)).map((r) => `${r.name} (${r.conclusion})`);
+  if (red.length) return `checks not green: ${red.join(", ")}`;
+  if (!runs.some((r) => r.conclusion === "success")) return "no check has passed yet (all were skipped)";
+  return "";
+}
+
+/**
+ * Why the merge must wait, or "" when its checks are green. Through gh the hook reads them from GitHub itself
+ * (`ghMergeVerdict`). Through the old GitHub tools (a backstop: threads no longer have them) it looks for the latest
+ * check read, after the last push, in the session transcript.
+ */
 function mergeVerdict(transcript, pr, route) {
   // Through gh, checks belong to a commit, not to a PR number: the merge has to name the commit it merges.
   const sha = /^[0-9a-f]{7,40}$/i.test(`${pr.sha ?? ""}`) ? `${pr.sha}`.toLowerCase() : null;
-  if (route === "gh" && !sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
+  if (route === "gh") {
+    if (!sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
+    return ghMergeVerdict(pr, sha);
+  }
   const sameRepo = (owner, repo) => `${owner}/${repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
-  /**
-   * True when a Bash command is one whole, unfiltered read of the check runs of the commit being merged: `gh api` and
-   * the path alone, or with exactly the short form the block message gives. A filter, a query or another command beside
-   * it could hide a red or running check, so none of those count.
-   */
-  const readsChecks = (command) => {
-    const m = /^gh api \/?repos\/([^/\s'"]+)\/([^/\s'"]+)\/commits\/([0-9a-f]{7,40})\/check-runs(?: --jq '\{check_runs: \[\.check_runs\[\] \| \{id, name, status, conclusion\}\]\}')?$/i.exec(`${command ?? ""}`.trim());
-    if (!m || !sha) return false;
-    const read = m[3].toLowerCase();
-    return sameRepo(m[1], m[2]) && (read.startsWith(sha) || sha.startsWith(read));
-  };
   if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
   const uses = new Map();
   let lastPush = -1;
@@ -976,7 +1108,7 @@ function mergeVerdict(transcript, pr, route) {
             /^\d+$/.test(`${pr.pullNumber ?? ""}`) &&
             Number(inp.pullNumber) === Number(pr.pullNumber) &&
             sameRepo(inp.owner, inp.repo);
-          if (viaTool || (use?.name === "Bash" && readsChecks(inp.command))) {
+          if (viaTool) {
             const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c?.text ?? "").join("");
             lastRead = { i, text };
           }
@@ -996,21 +1128,7 @@ function mergeVerdict(transcript, pr, route) {
       return "the last read of the PR's checks couldn't be understood";
     }
   }
-  if (!Array.isArray(runs) || !runs.length) return "the PR has no checks yet (they may not have started)";
-  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's,
-  // supersedes the older one (the higher id is newer; without ids, GitHub lists the newest first).
-  const latest = new Map();
-  for (const r of runs) {
-    const prev = latest.get(r.name);
-    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
-  }
-  runs = [...latest.values()];
-  const pending = runs.filter((r) => r.status !== "completed").map((r) => r.name);
-  if (pending.length) return `checks still running: ${pending.join(", ")}`;
-  const red = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion)).map((r) => `${r.name} (${r.conclusion})`);
-  if (red.length) return `checks not green: ${red.join(", ")}`;
-  if (!runs.some((r) => r.conclusion === "success")) return "no check has passed yet (all were skipped)";
-  return "";
+  return runsVerdict(runs);
 }
 
 if (mode === "commit") {

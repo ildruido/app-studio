@@ -246,12 +246,16 @@ test("through the gh command line, a merge and auto-merge need the results too (
   const root = app();
   git(root, "remote", "add", "origin", "https://github.com/me/demo.git");
   const sha = "0123456789abcdef0123456789abcdef01234567";
-  const transcript = join(root, "t.jsonl");
-  const call = [{ type: "tool_use", id: "1", name: "Bash", input: { command: `gh api repos/me/demo/commits/${sha}/check-runs` } }];
-  const result = [{ type: "tool_result", tool_use_id: "1", content: JSON.stringify({ check_runs: [{ name: "CI gate", id: 1, status: "completed", conclusion: "success" }] }) }];
-  writeFileSync(transcript, `${JSON.stringify({ message: { content: call } })}\n${JSON.stringify({ message: { content: result } })}\n`);
+  // The gate reads the PR, the rules and the checks from GitHub through gh itself (#474): a stand-in answers, all green.
+  const bin = join(root, ".git", "fake-gh");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/usr/bin/env node\nconst a = process.argv[3] || "";\nconsole.log(JSON.stringify(a.includes("/pulls/") ? { head: { sha: "${sha}" }, base: { ref: "main" } } : a.includes("/rules/") ? [] : { total_count: 1, check_runs: [{ name: "CI gate", id: 1, status: "completed", conclusion: "success" }] }));\n`,
+    { mode: 0o755 },
+  );
   const run = (command) =>
-    spawnSync("node", [join(root, ".claude/hooks/check.mjs"), "commit"], { cwd: root, encoding: "utf8", input: JSON.stringify({ tool_name: "Bash", transcript_path: transcript, cwd: root, tool_input: { command } }) });
+    spawnSync("node", [join(root, ".claude/hooks/check.mjs"), "commit"], { cwd: root, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, STUDIO_HOOK_LOG: join(bin, "hooks.log") }, input: JSON.stringify({ tool_name: "Bash", cwd: root, tool_input: { command } }) });
   const calls = [`gh api -X PUT repos/me/demo/pulls/1/merge -f merge_method=squash -f sha=${sha}`, "gh api -X PUT repos/me/demo/pulls/1/ccr/auto_merge -f merge_method=squash", "gh pr merge 1 --auto --squash"];
   for (const command of calls) {
     const blocked = run(command);
