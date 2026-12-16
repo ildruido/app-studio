@@ -9,7 +9,7 @@
       474
     ],
     "ideas": [],
-    "pr": null
+    "pr": 475
   },
   "appCreator": [
     "A thread can merge its own PR again: in 0.48.4 every merge was refused with \"the session transcript can't be read\".",
