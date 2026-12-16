@@ -75,7 +75,7 @@
   ],
   "synthesis": "Rank findings by tokens saved x frequency, then risk (safe first). Group findings that need the same script into one proposed issue. Output one row per proposed issue: what it does, safe/needs-judgement, saving, owner tier?, live check?, coherence review?, needs first. Then the order and a one-line recommendation.",
   "coherence": {
-    "note": "Each check says why it stays. Mechanical drift (names, commands, model names, pointers into CLAUDE.md) is scripts/coherence-lint.mjs, not a check here. Last run and what it taught: docs/COHERENCE-REVIEW.md.",
+    "note": "Each check says why it stays. Mechanical drift (names, commands, model names, pointers into CLAUDE.md) is scripts/coherence-lint.mjs, not a check here. Last run and what it taught: docs/governance/reviews.md.",
     "checks": [
       {
         "id": "scope-and-roles",
