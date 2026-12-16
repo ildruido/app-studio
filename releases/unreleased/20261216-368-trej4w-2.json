@@ -1,0 +1,30 @@
+{
+  "id": "20261216-368-trej4w-2",
+  "date": "2026-12-16",
+  "bump": "patch",
+  "summary": "finish release can name its version, for the 1.0.0 cut",
+  "kind": "internal",
+  "refs": {
+    "issues": [
+      368
+    ],
+    "ideas": [],
+    "pr": null
+  },
+  "appCreator": [],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "internal change, apps never receive it"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "The flag is exercised for the first time by the 1.0.0 cut.",
+    "No test for this fix: one flag that passes a version the cut already supports; exercised by the 1.0.0 cut itself"
+  ]
+}
