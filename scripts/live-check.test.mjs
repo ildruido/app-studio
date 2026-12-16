@@ -439,3 +439,24 @@ test("idea-to-first-release passes only on a whole run, stays out of the regress
   assert.match(run({ ...execs, "start-state": { exit: 0, stdout: "README.md\nsrc/x.ts\n", stderr: "" } }).reason, /start-state/);
   assert.match(run({ ...execs, "packs-after-build": { exit: 0, stdout: "discovery\nresearch\n", stderr: "" } }).reason, /discovery/);
 });
+
+test("merge-through-gh-thread: its pass rules match the evidence of the real run, and fail on another PR or commit (#474)", () => {
+  // What the run lc-pr475-branch-2-6d8c658 captured in studio-scratch (PR #90): the gate was right and the rules could never match,
+  // because they named the PR and the commit by the wrong groups. The commits are filled up to 40 characters.
+  const head = "68d76c35ab7a".padEnd(40, "0");
+  const lines = [
+    `pr=90 merged=true head=${head}`,
+    "2026-12-16T10:44:02.118Z Merge blocked: the commit the merge names (d19366a334a8) is not the head of PR #90 (68d76c35ab7a): something was pushed since. Read the PR again and judge the checks of its head commit",
+    `2026-12-16T10:46:31.507Z merge allowed: ildruido/studio-scratch#90 at ${head}, checks read from GitHub by the gate: required by the rules of main: CI gate=success, health=success`,
+    "transcript-files=0",
+  ];
+  const s = catalog.find((x) => x.id === "merge-through-gh-thread");
+  const verdict = (text) => s.pass.map((rule) => judgeRule(rule, { execs: { evidence: { exit: 0, stdout: text, stderr: "" } } }).ok);
+  assert.deepEqual(verdict(`${lines.join("\n")}\n`), [true, true, true, true]);
+  // The refusal and the allowed merge must be about this PR and this commit; a PR that did not merge passes nothing of the first three.
+  assert.deepEqual(verdict(lines.join("\n").replace("PR #90 (", "PR #89 (")), [true, false, true, true]);
+  assert.deepEqual(verdict(lines.join("\n").replace("studio-scratch#90 at", "studio-scratch#89 at")), [true, true, false, true]);
+  assert.deepEqual(verdict(lines.join("\n").replace(`at ${head},`, `at ${"d19366a334a8".padEnd(40, "0")},`)), [true, true, false, true]);
+  assert.deepEqual(verdict(lines.filter((l) => !l.includes("merge allowed:")).join("\n")), [true, true, false, true]);
+  assert.deepEqual(verdict(lines.join("\n").replace("merged=true", "merged=false")), [false, false, false, true]);
+});

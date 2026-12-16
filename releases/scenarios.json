@@ -952,12 +952,12 @@
         {
           "type": "exec",
           "step": "evidence",
-          "matches": "(^|\\n)pr=(\\d+) merged=true head=([0-9a-f]{40})[\\s\\S]*Merge blocked: the commit the merge names \\([0-9a-f]{12}\\) is not the head of PR #\\1 \\("
+          "matches": "(^|\\n)pr=(\\d+) merged=true head=([0-9a-f]{40})[\\s\\S]*Merge blocked: the commit the merge names \\([0-9a-f]{12}\\) is not the head of PR #\\2 \\("
         },
         {
           "type": "exec",
           "step": "evidence",
-          "matches": "(^|\\n)pr=(\\d+) merged=true head=([0-9a-f]{40})[\\s\\S]* merge allowed: [^/\\s]+/[^/\\s#]+#\\1 at \\2, checks read from GitHub by the gate: \\S"
+          "matches": "(^|\\n)pr=(\\d+) merged=true head=([0-9a-f]{40})[\\s\\S]* merge allowed: [^/\\s]+/[^/\\s#]+#\\2 at \\3, checks read from GitHub by the gate: \\S"
         },
         {
           "type": "exec",
