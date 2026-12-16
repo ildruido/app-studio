@@ -4,6 +4,20 @@ All notable changes to the studio harness, newest first. Versions follow SemVer:
 
 This file is written only by `node scripts/release.mjs render` from `releases/<version>.json`; do not edit it. Releases up to 0.36.2 are kept unchanged in `docs/CHANGELOG-legacy.md`.
 
+## [1.0.0] - 2026-12-16
+
+Live check: not needed
+
+- 1.0.0: the harness is frozen; it changes after this only when a real app reports a problem:
+  - two standing rules enter GOVERNANCE and the three on-request reviews become one page (#368, PR #477).
+  - finish release can name its version, for the 1.0.0 cut (#368, PR #481).
+  - one approval table (Owner, independent review, automatic) that GOVERNANCE, the tier rules and CI share, with a review-ok label beside owner-ok (#368, PR #478).
+- For the App Creator: nothing changes.
+- **App action:** none.
+- **Admin action:** none.
+- Checks: branch none (internal changes, apps never receive them); main none.
+- Not verified: Creating a brand-new repo's first files through gh has not been run since the GitHub tools changed; the next new app will exercise it (the App-Studio Owner decided on 2026-12-16 that no further end-to-end run happens before the freeze).; No review was run on the new reviews page; the procedures were moved word for word.; No test for this fix: wording and structure only; the existing lints and tests cover the moved paths; A bare --version with no value is ignored and the cut takes the next free patch (the PR shows the version before it merges).; The abort for a version not newer than main, and --version with --minor, have no test; the 1.0.0 cut exercises the flag first.; CI's new verdict step has not run on GitHub: ci.yml runs only from main, so it first runs after this merges. Its shell logic was run locally against a stand-in for GitHub (label cases for every tier).; No real review thread has added review-ok yet. The platform refused a delegated owner-ok on PR #448 and may refuse this label too; then the written fallback applies (the Owner decides from the review's three lines).; The standing delegation is still in project memory; it is deleted after this merges, as #368 says..
+
 ## [0.48.5] - 2026-12-16
 
 Live check: not needed
