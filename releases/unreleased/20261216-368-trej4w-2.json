@@ -24,7 +24,7 @@
     "main": "not needed"
   },
   "notVerified": [
-    "The flag is exercised for the first time by the 1.0.0 cut.",
-    "No test for this fix: one flag that passes a version the cut already supports; exercised by the 1.0.0 cut itself"
+    "A bare --version with no value is ignored and the cut takes the next free patch (the PR shows the version before it merges).",
+    "The abort for a version not newer than main, and --version with --minor, have no test; the 1.0.0 cut exercises the flag first."
   ]
 }
