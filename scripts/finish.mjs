@@ -10,7 +10,7 @@
 //        sync with main, the change's unreleased entry (releases/unreleased/<id>.json; no version: a PR never raises the plugin version),
 //        pack versions, the CI checks, commit, push. Run it again with changed inputs to rewrite the entry.
 //        --release-now: this PR also cuts the release (an urgent fix, or the App-Studio Owner asked): every unreleased change, this one included.
-//   node scripts/finish.mjs release [--minor] [--summary "<phrase>"] [--pr-prefix "<text>"] [--pr-suffix "<text>"] [--trailer "<line>"]...
+//   node scripts/finish.mjs release [--minor | --version X.Y.Z] [--summary "<phrase>"] [--pr-prefix "<text>"] [--pr-suffix "<text>"] [--trailer "<line>"]...
 //        cut a release on purpose (about weekly, or when the App-Studio Owner asks): one version, one record and one changelog section
 //        for every unreleased change; then `next` as usual. Run it on a branch that holds nothing else.
 //   node scripts/finish.mjs next [--pr N] [--facts FILE]
@@ -637,6 +637,7 @@ function release(o) {
   const st = { branch, release: true, cut: true, kind: "internal", inputs: { minor: !!o.minor, cutSummary: typeof o.summary === "string" ? o.summary : undefined, prPrefix: o.prPrefix, prSuffix: o.prSuffix, trailer: list(o.trailer), issues: [] } };
   const old = loadState();
   if (continuesRun(old, branch) && old.release) Object.assign(st, { version: old.version, cutDate: old.cutDate });
+  if (typeof o.version === "string") { if (!/^\d+\.\d+\.\d+$/.test(o.version)) die(`--version needs X.Y.Z, got "${o.version}".`); st.version = o.version; } // a named cut, e.g. 1.0.0 (#368); the cut still refuses a version main already has
   if (workingChanges().length) die("A release is cut on a clean branch: commit or drop the changes here first.");
   syncMain();
   const own = changedFiles().filter((f) => !isBookkeeping(f));
