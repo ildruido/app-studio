@@ -4,11 +4,9 @@ Three reviews of app-studio itself, on one page. **All three are guidance only, 
 
 ## When to propose one (the shared trigger)
 
-- **A new Claude model becomes the standard thread model** for app threads (all three), **or**
-- **the App-Studio Owner asks** (any one), **or**
-- a model review is also due after about 15 releases since the last one (named in "Reviews done"), and a coherence review after a change to `docs/GOVERNANCE.md`, a skill's behaviour or description, the app template's instructions (`plugins/studio/templates/`) or the coordinator routing.
+One trigger for all three: **a new Claude model becomes the default for app threads, or the App-Studio Owner asks.** On a new default model the coordinator proposes the model review and the coherence review; the harness audit is only ever run when the Owner asks for it, and is never proposed by itself.
 
-The coordinator (or the thread that made the change) proposes it in **one line with its cost**, taken from the section below. It runs only after the App-Studio Owner says yes in that thread (GOVERNANCE section 4: Claude recommends, the Owner decides).
+The coordinator proposes it in **one line with its cost**, taken from the section below. It runs only after the App-Studio Owner says yes in that thread (GOVERNANCE section 4: Claude recommends, the Owner decides).
 
 | Review | Checks | Measured cost | Run it |
 |---|---|---|---|
