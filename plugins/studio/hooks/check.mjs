@@ -748,16 +748,32 @@ const namedRepo = (text) => {
   return parts.length >= 2 ? { owner: parts.at(-2), repo: parts.at(-1) } : null;
 };
 
-/** The repository gh itself would use for a call that names none: GH_REPO, else the origin of the folder the call runs in. */
+/**
+ * The repositories gh itself may use for a call that names none (`{owner}/{repo}`, `gh pr`): { repos } or { why }.
+ * GH_REPO wins. Otherwise gh reads the remotes of the folder the call runs in and prefers one by rules of its own
+ * (`upstream` before `origin`, a remote marked as the default), so a clone with several remotes gives every repository
+ * they name: the call is judged for each, and refused when the rules refuse it for any.
+ */
 function ghRepoHere(call) {
   const named = call.ghRepo ?? process.env.GH_REPO;
-  if (named) return namedRepo(named);
-  if (call.dir.path === undefined) return null;
-  // gh may prefer another remote (upstream, a set default): only a folder with origin as its one remote is read for sure.
-  const remotes = spawnSync("git", ["-C", call.dir.path, "remote"], { encoding: "utf8" });
-  if (remotes.status !== 0 || remotes.stdout.trim() !== "origin") return null;
-  const res = spawnSync("git", ["-C", call.dir.path, "remote", "get-url", "origin"], { encoding: "utf8" });
-  return res.status === 0 ? repoOf(res.stdout) : null;
+  if (named) {
+    const repo = namedRepo(named);
+    return repo ? { repos: [repo] } : { why: "GH_REPO, which names the repository for this call, can't be read" };
+  }
+  const literal = originRepo() ? ` (\`repos/${originRepo()}/...\`, or \`-R ${originRepo()}\` with \`gh pr\`)` : "";
+  const fix = `write the owner and the repository literally${literal}`;
+  if (call.dir.path === undefined) return { why: `the call names no repository and the folder it runs in can't be read; ${fix}` };
+  const list = spawnSync("git", ["-C", call.dir.path, "remote"], { encoding: "utf8" });
+  // A Project thread starts in the folder above its repos: gh itself can't fill `{owner}/{repo}` there.
+  if (list.status !== 0) return { why: `the call names no repository and ${call.dir.path}, the folder it runs in, is not inside a clone, so gh can't fill one in either; ${fix}` };
+  const seen = new Map();
+  for (const name of list.stdout.split("\n").map((n) => n.trim()).filter(Boolean)) {
+    const res = spawnSync("git", ["-C", call.dir.path, "remote", "get-url", name], { encoding: "utf8" });
+    const repo = res.status === 0 ? repoOf(res.stdout) : null;
+    if (repo) seen.set(`${repo.owner}/${repo.repo}`.toLowerCase(), repo);
+  }
+  if (!seen.size) return { why: `the call names no repository and the clone in ${call.dir.path} has no remote that names one; ${fix}` };
+  return { repos: [...seen.values()] };
 }
 
 const GH_API_VALUED = ["-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"];
@@ -814,10 +830,13 @@ function ghAction(call) {
     if (sub === "merge" && has("--disable-auto")) return null;
     const named = value("-R", "--repo");
     const url = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
-    const repo = named !== undefined ? namedRepo(named) : url ? { owner: url[1], repo: url[2] } : ghRepoHere(call);
+    const here = named !== undefined || url ? null : ghRepoHere(call);
+    const repo = named !== undefined ? namedRepo(named) : url ? { owner: url[1], repo: url[2] } : (here.repos?.[0] ?? null);
     return {
       kind: sub === "review" ? "review" : has("--auto") ? "automerge" : "merge",
       repo,
+      repos: here?.repos,
+      noRepo: here?.why,
       pullNumber: url?.[3] ?? rest[0],
       sha: value("--match-head-commit"),
       approves: sub === "review" && has("-a", "--approve"),
@@ -850,22 +869,25 @@ function ghAction(call) {
   if (segs[0] !== "repos" && segs[0] !== "repositories") return null; // not a call on a repository
   if (segs[0] === "repositories" || segs.length < 3) return segs.length < 3 && segs[0] === "repos" && !segs.slice(1).some(vague) ? null : { text, repo: null };
   let repo = null;
+  let here = null;
   const holder = (w, name) => w === `{${name}}` || w === `:${name}`;
-  if (holder(segs[1], "owner") && holder(segs[2], "repo")) repo = ghRepoHere(call);
-  else if (!vague(segs[1]) && !vague(segs[2]) && !/[{}:]/.test(segs[1] + segs[2])) repo = { owner: segs[1], repo: segs[2].replace(/\.git$/i, "") };
+  if (holder(segs[1], "owner") && holder(segs[2], "repo")) {
+    here = ghRepoHere(call);
+    repo = here.repos?.[0] ?? null;
+  } else if (!vague(segs[1]) && !vague(segs[2]) && !/[{}:]/.test(segs[1] + segs[2])) repo = { owner: segs[1], repo: segs[2].replace(/\.git$/i, "") };
   // A write whose owner or repository can't be read is never judged by guessing: ghGate refuses it.
-  if (!repo) return { text, repo: null };
+  if (!repo) return { text, repo: null, noRepo: here?.why };
   const tail = segs.slice(3);
   const kind = kindOf(tail, method);
   if (!kind) return null;
-  if (kind === "unsure") return { text, repo, unclear: true };
+  if (kind === "unsure") return { text, repo, repos: here?.repos, unclear: true };
   const field = (name) => fields.filter((f) => f.startsWith(`${name}=`)).pop()?.slice(name.length + 1);
   let approves = false;
   if (kind === "review" && (tail.length === 3 || (tail.length === 5 && tail[4].toLowerCase() === "events"))) {
     const event = field("event");
     approves = input ? null : event === undefined ? false : vague(event) || event.startsWith("@") ? null : /^approve$/i.test(event);
   }
-  return { kind, repo, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text };
+  return { kind, repo, repos: here?.repos, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text };
 }
 
 /** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
@@ -890,13 +912,18 @@ async function ghGate(cmd, cwd, transcript) {
           "Write the method, the owner, the repository and the path literally in the command (no variables, no command substitution), one GitHub call per command, then run it again.",
       );
     if (a.unknown) undetermined(a.unknown);
-    if (!a.repo) undetermined("the repository can't be read from the command or from the folder it runs in");
-    const key = `${a.repo.owner}/${a.repo.repo}`.toLowerCase();
-    // The rules cover three kinds of repository only: app-studio, the Owner-merged repos and this app's own.
-    const covered = (isHarnessRepo(a.repo.owner, a.repo.repo) && !(mine ?? "").endsWith("/app-studio")) || key === mine || ownerMergedRepos().includes(key);
-    if (!covered) continue;
-    if (a.unclear) undetermined("the method or the path holds something only the shell can expand");
-    await githubRules({ kind: a.kind, owner: a.repo.owner, repo: a.repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript });
+    if (!a.repo) undetermined(a.noRepo ?? "the repository can't be read from the command or from the folder it runs in");
+    // A call that leaves the repository to gh, in a clone whose remotes name several: judged for each of them.
+    // app-studio first, then the Owner-merged repos, then this app's own: the refusal names the strictest rule that applies.
+    const rank = (r) => (isHarnessRepo(r.owner, r.repo) ? 0 : ownerMergedRepos().includes(`${r.owner}/${r.repo}`.toLowerCase()) ? 1 : 2);
+    for (const repo of [...(a.repos ?? [a.repo])].sort((x, y) => rank(x) - rank(y))) {
+      const key = `${repo.owner}/${repo.repo}`.toLowerCase();
+      // The rules cover three kinds of repository only: app-studio, the Owner-merged repos and this app's own.
+      const covered = (isHarnessRepo(repo.owner, repo.repo) && !(mine ?? "").endsWith("/app-studio")) || key === mine || ownerMergedRepos().includes(key);
+      if (!covered) continue;
+      if (a.unclear) undetermined("the method or the path holds something only the shell can expand");
+      await githubRules({ kind: a.kind, owner: repo.owner, repo: repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript });
+    }
   }
 }
 

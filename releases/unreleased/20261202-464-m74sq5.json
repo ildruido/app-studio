@@ -13,7 +13,7 @@
   },
   "appCreator": [
     "After the next harness-sync, a merge, auto-merge, approval or file write that Claude makes through the gh command line gets the same rules as before: never in app-studio, never a merge or approval in an Owner-merged repo, no API file writes to the app's repo, and no merge of the app's PR before its checks were read and are green.",
-    "A merge through gh must name the commit it merges; the hook's message gives the exact calls. A gh call whose target the hook can't read is refused with the reason."
+    "A merge through gh must name the commit it merges; the hook's message gives the exact calls. A gh call whose target the hook can't read is refused with the reason. Calls that name the app's repo literally (`repos/<owner>/<repo>/...`) work from any folder; `{owner}/{repo}` works only inside the clone, as with gh itself."
   ],
   "appActions": [],
   "adminActions": [],
@@ -39,6 +39,7 @@
   },
   "notVerified": [
     "No real thread has yet been refused by the hook on a real gh call: the tests and the scripted studio-scratch scenario pipe the call into the hook",
+    "Why `{owner}/{repo}` was not filled in for the real studio-scratch clone on 15 Dec was not seen directly (the studio Project can't read that clone): the old code gave up on a clone with any remote beside origin, which fits; the fix judges the call for every remote, and the scenario now prints the clone's remotes and GH_REPO so the next run shows it",
     "Known limits, not judged: gh hidden in a script file, another program (node -e, python), a gh alias, a variable ($G pr merge) or text fed to a shell by a pipe or here-string; gh behind a wrapper this check does not know, unless `api` or `pr` follows it; obfuscated $'\\x..' escapes; a here-document inside $(...) closed on a line that only starts with its closing word",
     "Four ways past the guards that only happen on purpose are left for after 1.0 (#469): a backslash inside the word gh, brace expansion, arguments fed to gh by a pipe, and a merge whose body comes from --input with another sha on the command line",
     "The second round (a shell behind a wrapper, the word gh among another command's arguments) was re-run by the independent reviewer at b8c92cb, not yet in studio-scratch; what it found left over is in #469",
