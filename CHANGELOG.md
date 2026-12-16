@@ -8,7 +8,7 @@ This file is written only by `node scripts/release.mjs render` from `releases/<v
 
 Live check: passed 2026-12-16
 
-- the harness reaches GitHub through gh only: guards, finish, merge procedure, canary and coordinator:
+- the harness reaches GitHub through gh only: guards, finish, merge procedure, canary and coordinator (PR #473):
   - The loader canary reads the merge gate's message from the hook log, so the thread saves no merge file, and code fetches the previous heartbeat itself (#449, PR #462).
   - The merge gate and the write block also judge GitHub calls made through the gh command line, so they fire again in threads without the built-in GitHub tools (#464, PR #466).
   - The loader canary tries its deliberate merge through the gh command line, the route threads really have, and its alarm title names the check that failed (#464).
