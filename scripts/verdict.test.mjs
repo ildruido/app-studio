@@ -242,6 +242,27 @@ test("switching on auto-merge needs the results too, without reading checks firs
   assert.equal(run().status, 0, run().stderr);
 });
 
+test("through the gh command line, a merge and auto-merge need the results too (#464)", () => {
+  const root = app();
+  git(root, "remote", "add", "origin", "https://github.com/me/demo.git");
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const transcript = join(root, "t.jsonl");
+  const call = [{ type: "tool_use", id: "1", name: "Bash", input: { command: `gh api repos/me/demo/commits/${sha}/check-runs` } }];
+  const result = [{ type: "tool_result", tool_use_id: "1", content: JSON.stringify({ check_runs: [{ name: "CI gate", id: 1, status: "completed", conclusion: "success" }] }) }];
+  writeFileSync(transcript, `${JSON.stringify({ message: { content: call } })}\n${JSON.stringify({ message: { content: result } })}\n`);
+  const run = (command) =>
+    spawnSync("node", [join(root, ".claude/hooks/check.mjs"), "commit"], { cwd: root, encoding: "utf8", input: JSON.stringify({ tool_name: "Bash", transcript_path: transcript, cwd: root, tool_input: { command } }) });
+  const calls = [`gh api -X PUT repos/me/demo/pulls/1/merge -f merge_method=squash -f sha=${sha}`, "gh api -X PUT repos/me/demo/pulls/1/ccr/auto_merge -f merge_method=squash", "gh pr merge 1 --auto --squash"];
+  for (const command of calls) {
+    const blocked = run(command);
+    assert.equal(blocked.status, 2, command);
+    assert.match(blocked.stderr, /review and QA results/, command);
+  }
+  writeVerdict(root, "review", ok);
+  writeVerdict(root, "qa", { verdict: "pass" });
+  for (const command of calls) assert.equal(run(command).status, 0, `${command}\n${run(command).stderr}`);
+});
+
 test("a result still covers HEAD after main is merged in or a release record is rewritten, but not after the code changes", () => {
   const root = app();
   writeVerdict(root, "review", ok);

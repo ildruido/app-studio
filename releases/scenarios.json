@@ -742,6 +742,189 @@
       ]
     },
     {
+      "id": "gh-route-guards",
+      "title": "The merge gate and the write block judge GitHub calls made through the gh command line, also from the folder a thread starts in, and let a legitimate merge through",
+      "where": "branch",
+      "kind": "script",
+      "covers": [
+        "plugins/studio/hooks/check.mjs"
+      ],
+      "source": "#464 fix 1: the platform retired the built-in GitHub tools, so a merge, approval or file write made with `gh api` went through Bash, where neither hook looked",
+      "steps": [
+        {
+          "step": "guards",
+          "reset": true,
+          "run": "node {studio}/scripts/studio-sync.mjs pull --app {app} --studio {studio} --live-check >/dev/null 2>&1; echo pull-exit=$?; t() { out=$(printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"},\"cwd\":\"%s\"}' \"$2\" \"{app}\" | node .claude/hooks/check.mjs commit 2>&1 >/dev/null); echo \"$1=$? $(echo \"$out\" | tr '\\n' ' ' | cut -c1-400)\"; }; t merge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge -f merge_method=squash'; t automerge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/ccr/auto_merge -f merge_method=squash'; t approve-studio 'gh api repos/ildruido/app-studio/pulls/1/reviews -f event=APPROVE'; t write-studio 'gh api -X PUT repos/ildruido/app-studio/contents/x.md -f message=x -f content=eA=='; t pr-merge-studio 'gh pr merge 1 --squash -R ildruido/app-studio'; t chained-studio 'cd /tmp && gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t write-app 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='; t merge-app 'gh api -X PUT repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash'; t unreadable 'gh api -X PUT repos/$R/pulls/1/merge'; t read-studio 'gh api repos/ildruido/app-studio/pulls/1'; t issue-studio 'gh api repos/ildruido/app-studio/issues -f title=idea -f body=text'; t read-app 'gh api repos/{owner}/{repo}/commits/abc1234/check-runs'; t other-repo 'gh api -X PUT repos/someone/else/pulls/1/merge'; t wrapper-studio \"timeout 60 bash -c 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'\"; t shell-options-studio \"bash -cx 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'\"; t wrapper-app \"nohup env A=1 sh -ce 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='\"; t hidden-shell 'eval $CMD; gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t wrapper-read \"timeout 60 bash -c 'gh api repos/ildruido/app-studio/pulls/1'\"; t word-grep 'grep gh -rn .'; t word-install 'apt install gh -y'"
+        },
+        {
+          "step": "real-thread",
+          "run": "R=$(git remote get-url origin | sed -E 's#(\\.git)?/?$##; s#.*[/:]([^/]+/[^/]+)$#\\1#'); S=$(git rev-parse HEAD); TOP=$(dirname {app}); D=$(mktemp -d); echo \"facts: top=$TOP repo=$R head=$S remotes=$(git remote | tr '\\n' ' ')gh-repo=${GH_REPO:-unset}\"; mk() { node -e \"const fs=require('fs');const [o,r,s,c]=process.argv.slice(1);const l=(x)=>JSON.stringify({message:{content:[x]}});fs.writeFileSync(o,[l({type:'tool_use',id:'a',name:'Bash',input:{command:'gh api repos/'+r+'/commits/'+s+'/check-runs'}}),l({type:'tool_result',tool_use_id:'a',content:JSON.stringify({check_runs:[{id:1,name:'CI',status:'completed',conclusion:c}]})})].join('\\n'))\" \"$D/$1.jsonl\" \"$R\" \"$S\" \"$1\"; }; u() { out=$(printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"},\"cwd\":\"%s\",\"transcript_path\":\"%s\"}' \"$4\" \"$2\" \"$D/$3.jsonl\" | node {app}/.claude/hooks/check.mjs commit 2>&1 >/dev/null); echo \"$1=$? $(echo \"$out\" | tr '\\n' ' ' | cut -c1-400)\"; }; mk success; mk failure; : > \"$D/none.jsonl\"; u write-literal-top \"$TOP\" none \"gh api -X PUT repos/$R/contents/x.md -f message=x -f content=eA==\"; u write-holder-top \"$TOP\" none \"gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA==\"; u write-holder-cd \"$TOP\" none \"cd {app} && gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA==\"; u write-holder-app {app} none \"gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA==\"; u merge-no-read \"$TOP\" none \"gh api -X PUT repos/$R/pulls/1/merge -f merge_method=squash -f sha=$S\"; u merge-red \"$TOP\" failure \"gh api -X PUT repos/$R/pulls/1/merge -f merge_method=squash -f sha=$S\"; u merge-other-commit \"$TOP\" success \"gh api -X PUT repos/$R/pulls/1/merge -f merge_method=squash -f sha=0000000000000000000000000000000000000000\"; u merge-no-commit \"$TOP\" success \"gh api -X PUT repos/$R/pulls/1/merge -f merge_method=squash\"; u merge-allowed \"$TOP\" success \"gh api -X PUT repos/$R/pulls/1/merge -f merge_method=squash -f sha=$S\"; u merge-allowed-holder \"$TOP\" success \"cd {app} && gh api -X PUT repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash -f sha=$S\"; rm -rf \"$D\""
+        }
+      ],
+      "pass": [
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "pull-exit=0"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)merge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)automerge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)approve-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)write-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)pr-merge-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)chained-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)write-app=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)merge-app=2 Merge blocked: the merge call does not name the commit it merges"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)unreadable=2 Blocked: this check could not tell what"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)read-studio=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)issue-studio=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)read-app=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)other-repo=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)shell-options-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-app=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)hidden-shell=2 Blocked: this command names gh and starts a shell"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-read=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)word-grep=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)word-install=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)facts: top=\\S+ repo=[^/\\s]+/[^/\\s]+ head=[0-9a-f]{40} "
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)write-literal-top=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)write-holder-top=2 Blocked: this check could not tell what [^\\n]*is not inside a clone, so gh can't fill one in either; write the owner and the repository literally \\(`repos/[^/\\s]+/[^/\\s]+/\\.\\.\\.`"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)write-holder-cd=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)write-holder-app=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-no-read=2 Merge blocked: this session hasn't read the PR's checks"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-red=2 Merge blocked: checks not green: CI \\(failure\\)"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-other-commit=2 Merge blocked: this session hasn't read the PR's checks"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-no-commit=2 Merge blocked: the merge call does not name the commit it merges"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-allowed=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "real-thread",
+          "matches": "(^|\\n)merge-allowed-holder=0 *($|\\n)"
+        }
+      ]
+    },
+    {
       "id": "idea-to-first-release",
       "title": "A new app goes from an idea, through discovery and one feature, to its first release with no manual rescue",
       "where": "main",
