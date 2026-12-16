@@ -18,6 +18,7 @@
 //        results arrive by code: the merge-queue workflow comments each one on the PR (scripts/live-check-relay.mjs) and the facts carry its marker.
 //   node scripts/finish.mjs push --message "<commit message>"   after a fix: sync with main, run the checks, commit, push
 //   node scripts/finish.mjs owner-ok      only after the App-Studio Owner wrote OK in the thread: records it for the PR's own changes
+//        (there is no command for review-ok: the review thread adds that label itself, GOVERNANCE section 5)
 //   node scripts/finish.mjs status        what the records, the state and the last facts say (never from memory)
 // State: .git/finish.json (never committed).
 import { spawnSync } from "node:child_process";
@@ -158,7 +159,7 @@ export function prBody(st) {
 }
 
 /** Only the reasons that put a PR in the owner tier, short, for the one-line OK request. */
-export const ownerReasons = (reasons = []) => reasons.filter((r) => r.startsWith("owner: ")).map((r) => r.slice(7)).join("; ") || "of the files it changes";
+export const ownerReasons = (reasons = [], tier = "owner") => reasons.filter((r) => r.startsWith(`${tier}: `)).map((r) => r.slice(tier.length + 2)).join("; ") || "of the files it changes";
 
 /** The verdict for this run from the facts' `live` marker (CI wrote it): true pass, false fail, null none yet or another run's. A stored one holds. */
 export function liveResult(facts, req, direct = "") {
@@ -263,18 +264,31 @@ export function decide(ctx) {
   const mergeOk = job("check") === "success" && facts.mergeable !== false;
   if (ctx.verdictProblems?.length) return { type: "fix", text: `Not merging PR #${pr}: ${blockedText(ctx.verdictProblems)}. Do that, then node scripts/finish.mjs push --message "chore: review and QA results".` };
   const merge = gh.merge(R, pr, facts.sha ?? "<head sha>");
-  if (ctx.tier === "owner") {
-    if (labels.includes("owner-ok")) {
-      if (mergeOk) return { type: "do", steps: [merge], text: "Owner OK and green: merge.", then };
-      return { type: "fix", text: `PR #${pr} has owner-ok but check is ${job("check")}${facts.mergeable === false ? " and it is not mergeable" : ""}. Read the check job's summary; fix and push, or hand back.` };
+  // The approval model (GOVERNANCE section 5): the owner tier waits for `owner-ok`, the review tier for `review-ok` (or `owner-ok`).
+  if (ctx.tier === "owner" || ctx.tier === "review") {
+    const review = ctx.tier === "review";
+    const has = ["owner-ok", ...(review ? ["review-ok"] : [])].find((l) => labels.includes(l));
+    if (has) {
+      if (mergeOk) return { type: "do", steps: [merge], text: `${has === "owner-ok" ? "Owner OK" : "Independent review OK"} and green: merge.`, then };
+      return { type: "fix", text: `PR #${pr} has ${has} but check is ${job("check")}${facts.mergeable === false ? " and it is not mergeable" : ""}. Read the check job's summary; fix and push, or hand back.` };
     }
     if (st.ownerOk && st.ownerOk.fp === ctx.ownFp)
       return { type: "do", steps: [gh.addLabel(R, pr, "owner-ok")], text: "The App-Studio Owner already OK'd these changes (only main or the version moved since): add owner-ok again without asking.", then };
+    const what = `PR #${pr} (${st.version ? `release ${st.version}, ` : ""}${st.inputs.summary})`;
+    if (review) {
+      if (st.reviewAsked === ctx.ownFp) return { type: "hold", text: `The independent review of PR #${pr} was already asked for: end the turn (no check-in; the review can take a while). On approve the review thread adds review-ok itself, and CI's result wakes you. Never add review-ok yourself. If the review escalates and the App-Studio Owner replies OK in this thread, run node scripts/finish.mjs owner-ok, then ${then}.` };
+      return {
+        type: "review",
+        update: { reviewAsked: ctx.ownFp },
+        text: `Send this to the coordinator (message_coordinator), not to the App-Studio Owner, then end the turn. On approve the review thread posts its verdict on the PR and adds review-ok itself: never add review-ok yourself. On reject, fix and push (the review is asked again). If it escalates and the App-Studio Owner replies OK in this thread, run node scripts/finish.mjs owner-ok, then ${then}.`,
+        ask: `${what} is ready and needs an independent review because ${ownerReasons(ctx.tierReasons, "review")}. Please start a read-only review thread on a different model from the one that built it. It returns approve, reject or escalate with one line of reason (GOVERNANCE section 5).`,
+      };
+    }
     const again = st.ownerOk ? " The PR's own changes changed since the last OK, so it is needed again." : "";
     return {
       type: "ask",
       text: `Post this to the App-Studio Owner, then end the turn. When they reply OK, run node scripts/finish.mjs owner-ok, then ${then}.${again}`,
-      ask: `PR #${pr} (${st.version ? `release ${st.version}, ` : ""}${st.inputs.summary}) is ready and in the owner tier because ${ownerReasons(ctx.tierReasons)}. Reply OK to merge it.`,
+      ask: `${what} is ready and in the owner tier because ${ownerReasons(ctx.tierReasons)}. Reply OK to merge it.`,
     };
   }
   if (mergeOk) return { type: "do", steps: [merge], text: `Tier ${ctx.tier}, green and mergeable: merge.`, then };
@@ -545,7 +559,7 @@ export function rearm(d, pr, R = ownerRepo()) {
 
 function printStep(d0) {
   const d = rearm(d0, loadState()?.pr, ownerRepo());
-  const head = { do: "DO", wait: "WAIT", ask: "ASK THE OWNER", fix: "JUDGEMENT NEEDED", facts: "COLLECT FACTS", done: "DONE", local: "LOCAL" }[d.type];
+  const head = { do: "DO", wait: "WAIT", ask: "ASK THE OWNER", review: "ASK FOR AN INDEPENDENT REVIEW", hold: "WAIT FOR THE INDEPENDENT REVIEW", fix: "JUDGEMENT NEEDED", facts: "COLLECT FACTS", done: "DONE", local: "LOCAL" }[d.type];
   console.log(`\n== ${head}: ${d.text}`);
   if (d.ask) console.log(`\n${d.ask}\n`);
   (d.steps ?? []).forEach((s, i) => console.log(`${i + 1}. ${s}`));

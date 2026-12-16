@@ -2,8 +2,11 @@ name: CI
 
 # The one required check, `check`. It always runs on a ready PR: tests, core lint, the release check
 # (version and changelog), the packs smoke test (about 2 minutes) when packs or the sync tool change,
-# the branch live-check gate for app-facing PRs (scripts/branch-gate.mjs), and the risk tier (scripts/tier.mjs). A PR in the owner tier fails `check` until it carries the label
-# `owner-ok`, which a thread adds only after the App-Studio Owner's OK. Adding the label records a
+# the branch live-check gate for app-facing PRs (scripts/branch-gate.mjs), and the risk tier (scripts/tier.mjs, from the approval
+# model in scripts/approval-model.mjs: GOVERNANCE section 5). A PR in the owner tier fails `check` until it carries the label
+# `owner-ok`, which a thread adds only after the App-Studio Owner's own OK. A PR in the review tier fails `check` until it carries
+# `review-ok`, which the independent review thread adds itself when it approves (`owner-ok` counts too). Which labels a tier accepts
+# comes from the model (the tier step's `accepts` output), not from this file. Adding a label records a
 # fingerprint of the PR's own changes in a comment; the OK stays valid while that fingerprint is
 # unchanged (so updating the branch because `main` moved keeps it) and is removed when the changes differ.
 #
@@ -42,6 +45,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
+      accepts: ${{ steps.tier.outputs.accepts }}
       fp: ${{ steps.tier.outputs.fp }}
     steps:
       - uses: actions/checkout@v4
@@ -103,8 +107,9 @@ jobs:
           CODE: ${{ steps.tier.outputs.code }}
           PACKS: ${{ steps.tier.outputs.packs }}
 
-  # The one result the ruleset requires, posted on the PR's head commit. Passes when tier and tests passed and, for the owner tier, the
-  # PR carries `owner-ok` for the PR's current changes. Adding the label records their fingerprint in a comment; a later run keeps the
+  # The one result the ruleset requires, posted on the PR's head commit. Passes when tier and tests passed and, for the owner and the
+  # review tier, the PR carries a label its tier accepts (`owner-ok`; for the review tier also `review-ok`) for the PR's current changes.
+  # Adding the label records their fingerprint in a comment; a later run keeps the
   # OK while the fingerprint matches and removes the label when it does not (only a run for the PR's current head commit may remove it).
   # Runs no PR code; for a fork PR `tests` is skipped and the verdict fails.
   check:
@@ -171,33 +176,41 @@ jobs:
           FP: ${{ needs.tests.outputs.fp }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-          HAS_OK: ${{ contains(github.event.pull_request.labels.*.name, 'owner-ok') }}
+          ACCEPTS: ${{ needs.tests.outputs.accepts }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           FP="${FP:-none}"
           note=""
-          if [ "$TIER" = owner ] && [ "$HAS_OK" = true ]; then
+          HAS_OK=false
+          # Only the automatic tiers pass without a label; any other tier (a new name too) needs one that the approval model accepts for it.
+          if [ "$TIER" != auto ] && [ "$TIER" != live ] && [ -n "$ACCEPTS" ]; then
             current=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha 2>/dev/null || echo "")
-            saved=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-              --jq '.[] | select(.user.login == "github-actions[bot]") | .body' 2>/dev/null \
-              | grep -o 'owner-ok-fingerprint: [A-Za-z0-9]*' | tail -1 | cut -d' ' -f2 || true)
-            if [ "$ACTION" = labeled ] && [ "$LABEL" = owner-ok ]; then
-              # A fresh OK: remember which changes it covers (only from a run for the current head commit).
-              if [ "$current" = "$HEAD_SHA" ]; then
-                gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
-                  -f body="<!-- owner-ok-fingerprint: $FP -->
-          Owner OK recorded for this PR's own changes. It stays valid while those changes stay the same (updating the branch because main moved keeps it); any change to them removes it." >/dev/null || true
-                saved="$FP"
+            comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+              --jq '.[] | select(.user.login == "github-actions[bot]") | .body' 2>/dev/null || true)
+            for ok in $(echo "$ACCEPTS" | tr ',' ' '); do
+              case ",$LABELS," in *",$ok,"*) ;; *) continue ;; esac
+              if [ "$ok" = owner-ok ]; then who="Owner OK"; else who="Independent review OK"; fi
+              saved=$(printf '%s\n' "$comments" | grep -o "$ok-fingerprint: [A-Za-z0-9]*" | tail -1 | cut -d' ' -f2 || true)
+              if [ "$ACTION" = labeled ] && [ "$LABEL" = "$ok" ]; then
+                # A fresh OK: remember which changes it covers (only from a run for the current head commit).
+                if [ "$current" = "$HEAD_SHA" ]; then
+                  gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+                    -f body="<!-- $ok-fingerprint: $FP -->
+          $who recorded for this PR's own changes. It stays valid while those changes stay the same (updating the branch because main moved keeps it); any change to them removes it." >/dev/null || true
+                  saved="$FP"
+                fi
               fi
-            fi
-            if [ "$saved" != "$FP" ]; then
-              if [ "$current" = "$HEAD_SHA" ]; then
-                gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/owner-ok" >/dev/null 2>&1 || true
+              if [ "$saved" = "$FP" ]; then
+                HAS_OK=true
+              else
+                if [ "$current" = "$HEAD_SHA" ]; then
+                  gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$ok" >/dev/null 2>&1 || true
+                fi
+                note="$note The PR's own changes differ from the ones $ok covered, so the label was removed."
               fi
-              HAS_OK=false
-              note=" The PR's own changes differ from the ones the owner OK'd, so the OK was removed."
-            fi
+            done
           fi
           result=success
           msg="Tier: ${TIER:-none}. Tier and tests: $TESTS_RESULT, branch live check: $GATE_RESULT."
@@ -211,8 +224,10 @@ jobs:
             result=failure; msg="The checks did not pass. $msg The failing check's summary (what failed, file:line, message) is the last lines of the failing step in the tests job, and on this run's summary page."
           elif [ -z "$TIER" ]; then
             result=failure; msg="No tier was set."
-          elif [ "$TIER" = owner ] && [ "$HAS_OK" != true ]; then
-            result=failure; msg="This PR is in the owner tier: it needs the App-Studio Owner's OK, then the label owner-ok.$note"
+          elif [ "$TIER" = review ] && [ "$HAS_OK" != true ]; then
+            result=failure; msg="This PR is in the review tier: it needs an independent review. A read-only review thread on a different model approves it and adds the label review-ok itself; if the review escalates, the App-Studio Owner's own OK and the label owner-ok.$note"
+          elif [ "$TIER" != auto ] && [ "$TIER" != live ] && [ "$HAS_OK" != true ]; then
+            result=failure; msg="This PR is in the owner tier: it needs the App-Studio Owner's own OK, then the label owner-ok.$note"
           fi
           echo "$result: $msg"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"

@@ -1,28 +1,21 @@
 #!/usr/bin/env node
-// The tier part of the required `check`: sets a PR's risk tier from the paths it changes.
-//   owner : the App-Studio Owner must OK it (label `owner-ok`) before `check` can pass.
-//   live  : app-facing files; merges when green, but apps wait for the studio-scratch live check.
-//   auto  : merges when green.
-// Unknown files fail closed to `owner`. A thread can only raise a tier (label `tier:owner`), never lower it. The repo variable ALL_NEED_OWNER=true sends every
+// The tier part of the required `check`: sets a PR's tier from what it changes, by the approval model (GOVERNANCE section 5).
+// The classes, the kinds of change and their files live in scripts/approval-model.mjs, the one table the rulebook shows too.
+//   owner  : the App-Studio Owner must OK it (label `owner-ok`) before `check` can pass.
+//   review : an independent review must approve it (label `review-ok`; the Owner's `owner-ok` counts too).
+//   live   : app-facing files; automatic: merges when green, after the studio-scratch branch live check.
+//   auto   : automatic: merges when green. A file of no known kind and a change of any size are automatic too.
+// A thread can only raise a tier (labels `tier:owner`, `tier:review`), never lower it. The repo variable ALL_NEED_OWNER=true sends every
 // PR to `owner`.
 // CI runs this file as it is on the base branch, so a PR cannot lower its own tier by editing it.
 //   node scripts/tier.mjs --base origin/main        (env: LABELS = JSON array, ALL_NEED_OWNER)
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { CLASSES, KINDS, RAISE_LABELS, TIER_RANK, acceptedLabels, approvalBlock, classOfTier, kindById, tierOf } from "./approval-model.mjs";
 
-const ALE_PATHS = [
-  /^scripts\/studio-env\.mjs$/,
-  /^scripts\/env-setup\.sh$/,
-  /^\.github\//,
-  /^scripts\/(tier|release-check|release|branch-gate|packs-smoke|core-lint)(\.test)?\.mjs$/,
-];
-const WORDING_DOCS = ["docs/GOVERNANCE.md", "docs/studio-project-instructions.md"];
-const GOVERNANCE_DOCS = /^docs\/governance\/[^/]+\.md$/;
-const isWordingDoc = (f) => WORDING_DOCS.includes(f) || GOVERNANCE_DOCS.test(f);
-const LIVE_PATHS = [/^plugins\//, /^packs\//, /^scripts\/studio-sync\.mjs$/];
-const AUTO_PATHS = [/^docs\//, /^README\.md$/, /^CHANGELOG\.md$/, /^releases\/[^/]+\.json$/, /^releases\/unreleased\/[^/]+\.json$/, /^scripts\/[^/]+\.test\.mjs$/];
+const GOVERNANCE = "docs/GOVERNANCE.md";
+const KNOWN_OTHER = [/^docs\//, /^README\.md$/, /^CHANGELOG\.md$/, /^releases\/[^/]+\.json$/, /^releases\/unreleased\/[^/]+\.json$/, /^scripts\/[^/]+\.test\.mjs$/];
 const TEST_FILE = /(^|\/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$|^tests?\//;
-const MAX_LINES = 400;
 const MAX_WORDS = 30;
 
 // Words that carry a rule. A change to any of them (added or removed), or to any number, is not "wording only".
@@ -92,6 +85,7 @@ export function wordingOnly(before, after) {
 
 const count = (text, re) => (text ? (text.match(re) ?? []).length : 0);
 const TEST_CASE = /^\s*(test|it)(\.\w+)*\s*\(/gm;
+const SKIPPED = /^\s*(test|it|describe)\.(skip|todo)\s*\(/gm;
 
 /** A changelog line that asks someone to do a manual step (not "No **App action**" or "**App action:** none"). */
 export function addsAction(line) {
@@ -103,36 +97,53 @@ export function addsAction(line) {
  * Pure core.
  *   changed   : paths changed by the PR (deleted files included)
  *   before/after(path) : file text at the base / now, or null
- *   numstat   : [{ path, lines }] changed lines per file
  *   addedChangelog : lines added to CHANGELOG.md
  *   labels, allNeedOwner
+ * Returns { tier, reasons, kinds }: every reason starts with the tier it asks for; kinds are the approval-model ids that were raised.
  */
-export function classify({ changed, before, after, numstat = [], addedChangelog = [], labels = [], allNeedOwner = false }) {
-  const rank = { auto: 0, live: 1, owner: 2 };
+export function classify({ changed, before, after, addedChangelog = [], labels = [], allNeedOwner = false }) {
   let tier = "auto";
   const reasons = [];
-  const raise = (t, why) => {
-    if (rank[t] > rank[tier]) tier = t;
+  const kinds = new Set();
+  const push = (t, why) => {
+    if (TIER_RANK[t] > TIER_RANK[tier]) tier = t;
     reasons.push(`${t}: ${why}`);
   };
+  // Every change is one kind of the approval model, and the model alone says which tier that kind is.
+  const raise = (id, why) => {
+    kinds.add(id);
+    push(tierOf(kindById(id)), why);
+  };
 
-  if (allNeedOwner) raise("owner", "ALL_NEED_OWNER is on, every PR waits for the App-Studio Owner");
-  if (labels.includes("tier:owner")) raise("owner", "the PR carries the tier:owner label");
+  if (allNeedOwner) push("owner", "ALL_NEED_OWNER is on, every PR waits for the App-Studio Owner");
+  for (const [label, t] of Object.entries(RAISE_LABELS)) if (labels.includes(label)) push(t, `the PR carries the ${label} label`);
 
   for (const f of changed) {
-    if (ALE_PATHS.some((re) => re.test(f))) raise("owner", `${f} is the loader, CI or a tier rule`);
-    else if (isWordingDoc(f)) {
-      const r = wordingOnly(before(f) ?? "", after(f) ?? "");
-      if (r.ok) raise("auto", `${f}: wording only (${r.words} words)`);
-      else raise("owner", `${f} is a rule file and ${r.reason}`);
-    } else if (LIVE_PATHS.some((re) => re.test(f))) raise("live", `${f} reaches apps`);
-    else if (AUTO_PATHS.some((re) => re.test(f))) raise("auto", `${f} is docs, a test or the changelog`);
-    else raise("owner", `${f} is not a known file`);
+    const k = KINDS.find((x) => x.paths?.some((re) => re.test(f)));
+    if (k?.id === "rule-file") {
+      const [b, a] = [before(f) ?? "", after(f) ?? ""];
+      if (f === GOVERNANCE) {
+        // The approval rules themselves: the part of GOVERNANCE between the two marks. A lost mark counts as a change.
+        const [bb, ab] = [approvalBlock(b), approvalBlock(a)];
+        if (bb !== ab && !(bb !== null && ab !== null && wordingOnly(bb, ab).ok)) raise("approval-rules", `${f}: the approval rules changed`);
+      }
+      const r = wordingOnly(b, a);
+      if (r.ok) raise("other", `${f}: wording only (${r.words} words)`);
+      else raise("rule-file", `${f} is a rule file and ${r.reason}`);
+    } else if (k?.id === "approval-rules") raise(k.id, `${f} is the approval model in code`);
+    else if (k?.id === "loader-setup") raise(k.id, `${f} is the loader or the setup script`);
+    else if (k?.id === "machinery") raise(k.id, `${f} is CI, a tier rule, the merge queue, a live check or a finish, merge or release script`);
+    else if (k?.id === "safety-hook") raise(k.id, `${f} is a safety hook or the hooks' settings`);
+    else if (k?.id === "app-facing") raise(k.id, `${f} reaches apps`);
+    else if (k) raise(k.id, `${f}: ${k.kind}`);
+    else if (KNOWN_OTHER.some((re) => re.test(f))) raise("other", `${f} is docs, a test or release data`);
+    else raise("other", `${f} is not a known kind of file`);
   }
 
   for (const f of changed.filter((p) => TEST_FILE.test(p))) {
     const [b, a] = [before(f), after(f)];
-    if (b && (a === null || count(a, TEST_CASE) < count(b, TEST_CASE))) raise("owner", `${f} loses a test`);
+    if (b && (a === null || count(a, TEST_CASE) < count(b, TEST_CASE))) raise("lost-test", `${f} loses a test`);
+    else if (a && count(a, SKIPPED) > count(b, SKIPPED)) raise("lost-test", `${f} skips a test`);
   }
   // Manual steps for apps or the Admin: asked for by the PR's own unreleased entry (or its own record). A release cut repeats the steps of
   // the entries it folds in, which the App-Studio Owner already OK'd with their PRs, so only a step no folded entry had counts there.
@@ -143,13 +154,16 @@ export function classify({ changed, before, after, numstat = [], addedChangelog 
   const okd = new Set(changed.filter((f) => isEntry(f) && after(f) === null).flatMap((f) => steps(json(before(f) ?? ""))));
   const records = changed.filter((f) => isEntry(f) || isRecord(f));
   const asked = records.flatMap((f) => steps(json(after(f) ?? "")).filter((s) => !steps(json(before(f) ?? "")).includes(s)));
-  if (asked.some((s) => !okd.has(s))) raise("owner", "the change adds an App action or Admin action");
-  else if (!asked.length && addedChangelog.some(addsAction)) raise("owner", "the changelog adds an App action or Admin action");
-  // Release data is written by code (a cut's record lists every change it batches), so it never counts toward the size limit.
-  const lines = numstat.filter((n) => !TEST_FILE.test(n.path) && n.path !== "CHANGELOG.md" && !isRecord(n.path) && !isEntry(n.path)).reduce((s, n) => s + n.lines, 0);
-  if (lines > MAX_LINES) raise("owner", `${lines} changed lines (limit about ${MAX_LINES}, tests, changelog and release data excluded)`);
+  if (asked.some((s) => !okd.has(s))) raise("manual-step", "the change adds an App action or Admin action");
+  else if (!asked.length && addedChangelog.some(addsAction)) raise("manual-step", "the changelog adds an App action or Admin action");
 
-  return { tier, reasons };
+  return { tier, reasons, kinds: [...kinds] };
+}
+
+/** What CI prints under the tier: who approves, and with which label. */
+export function approvalLine(tier) {
+  const c = CLASSES[classOfTier(tier)] ?? CLASSES.owner;
+  return `Approval: ${c.name}${c.label ? ` (label ${acceptedLabels(tier).join(" or ")})` : tier === "live" ? " (merges when check is green, after the branch live check)" : " (merges when check is green)"}`;
 }
 
 const git = (...args) => {
@@ -161,8 +175,7 @@ if (process.argv[1]?.endsWith("tier.mjs")) {
   const base = process.argv[process.argv.indexOf("--base") + 1];
   if (!base || base.startsWith("--")) { console.error("usage: tier.mjs --base <ref>"); process.exit(2); }
   const names = git("diff", "--name-only", "--no-renames", `${base}...HEAD`);
-  const stat = git("diff", "--numstat", "--no-renames", `${base}...HEAD`);
-  if (names === null || stat === null) { console.error(`Cannot diff against ${base} (fetch the full history).`); process.exit(2); }
+  if (names === null) { console.error(`Cannot diff against ${base} (fetch the full history).`); process.exit(2); }
   let labels = [];
   try { labels = JSON.parse(process.env.LABELS || "[]"); } catch { /* unreadable labels: ignore, paths still decide */ }
   const read = (p) => { try { return readFileSync(p, "utf8"); } catch { return null; } };
@@ -171,16 +184,12 @@ if (process.argv[1]?.endsWith("tier.mjs")) {
     changed: names.split("\n").filter(Boolean),
     before: (p) => git("show", `${base}:${p}`),
     after: read,
-    numstat: stat.split("\n").filter(Boolean).map((l) => {
-      const [a, d, ...p] = l.split("\t");
-      return { path: p.join("\t"), lines: (Number(a) || 0) + (Number(d) || 0) };
-    }),
     addedChangelog: log.split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")),
     labels,
     allNeedOwner: process.env.ALL_NEED_OWNER === "true",
   });
-  const text = `Tier: ${tier}\n${[...new Set(reasons)].map((r) => `- ${r}`).join("\n")}\n`;
+  const text = `Tier: ${tier}\n${approvalLine(tier)}\n${[...new Set(reasons)].map((r) => `- ${r}`).join("\n")}\n`;
   console.log(text);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `tier=${tier}\n`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `tier=${tier}\naccepts=${acceptedLabels(tier).join(",")}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${text}`);
 }
