@@ -1,0 +1,87 @@
+{
+  "version": "0.48.5",
+  "date": "2026-12-16",
+  "summary": "the merge gate reads the checks from GitHub itself when a thread merges, instead of looking for them in a session transcript that real threads do not have",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      474
+    ],
+    "ideas": [],
+    "pr": 476
+  },
+  "appCreator": [
+    "A thread can merge its own PR again: in 0.48.4 every merge was refused with \"the session transcript can't be read\".",
+    "The merge gate now reads the PR's checks from GitHub at the moment of the merge: the checks the ruleset on main requires (every check when it requires none), each one's latest run, a skipped job counted as passed. Its refusal names the check that is missing, running or red.",
+    "If GitHub can't be read, or the commit named is no longer the PR's head, the merge is refused with the reason. The merge call must write the PR number and the commit plainly, once, in the command."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": [
+      "gh-route-guards",
+      "merge-through-gh-thread",
+      "harness-lock-real-folder"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "this change does not touch the end-of-turn test hook; checked by hand at the #350 checkpoints"
+      }
+    ],
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "A real merge allowed by the hook in a real Project thread: that is the live scenario merge-through-gh-thread, not run yet.",
+    "A private repo from a real thread: the read uses the thread's own gh sign-in, and the rulesets-unavailable answer (403/404) is covered by unit tests only.",
+    "Whether a hook process in an app thread can run gh with the thread's sign-in: shown only by the live scenario."
+  ],
+  "changes": [
+    {
+      "id": "20261216-474-pbvbho",
+      "date": "2026-12-16",
+      "bump": "patch",
+      "summary": "the merge gate reads the checks from GitHub itself when a thread merges, instead of looking for them in a session transcript that real threads do not have",
+      "kind": "app-facing",
+      "refs": {
+        "issues": [
+          474
+        ],
+        "ideas": [],
+        "pr": 475
+      },
+      "appCreator": [
+        "A thread can merge its own PR again: in 0.48.4 every merge was refused with \"the session transcript can't be read\".",
+        "The merge gate now reads the PR's checks from GitHub at the moment of the merge: the checks the ruleset on main requires (every check when it requires none), each one's latest run, a skipped job counted as passed. Its refusal names the check that is missing, running or red.",
+        "If GitHub can't be read, or the commit named is no longer the PR's head, the merge is refused with the reason. The merge call must write the PR number and the commit plainly, once, in the command."
+      ],
+      "appActions": [],
+      "adminActions": [],
+      "checks": {
+        "branch": [
+          "gh-route-guards",
+          "merge-through-gh-thread",
+          "harness-lock-real-folder"
+        ],
+        "skipped": [
+          {
+            "id": "failing-test-summary-and-note",
+            "reason": "this change does not touch the end-of-turn test hook; checked by hand at the #350 checkpoints"
+          }
+        ],
+        "main": []
+      },
+      "status": {
+        "main": "not needed"
+      },
+      "notVerified": [
+        "A real merge allowed by the hook in a real Project thread: that is the live scenario merge-through-gh-thread, not run yet.",
+        "A private repo from a real thread: the read uses the thread's own gh sign-in, and the rulesets-unavailable answer (403/404) is covered by unit tests only.",
+        "Whether a hook process in an app thread can run gh with the thread's sign-in: shown only by the live scenario."
+      ]
+    }
+  ]
+}
