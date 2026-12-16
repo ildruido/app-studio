@@ -8,7 +8,7 @@ This file is written only by `node scripts/release.mjs render` from `releases/<v
 
 Live check: not needed
 
-- 1.0.0: the harness is frozen; it changes after this only when a real app reports a problem:
+- 1.0.0: the harness is frozen; it changes after this only when a real app reports a problem (PR #482):
   - two standing rules enter GOVERNANCE and the three on-request reviews become one page (#368, PR #477).
   - finish release can name its version, for the 1.0.0 cut (#368, PR #481).
   - one approval table (Owner, independent review, automatic) that GOVERNANCE, the tier rules and CI share, with a review-ok label beside owner-ok (#368, PR #478).
