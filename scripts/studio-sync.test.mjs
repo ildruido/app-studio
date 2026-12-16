@@ -3575,15 +3575,20 @@ test("gh route: merging this app's PR needs the commit named, and the gate reads
     [`gh pr merge claude/some-branch --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
     [`gh pr merge --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
     [`gh pr merge -R someone/else https://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`, /names the repository twice/],
+    // A PR "URL" without https:// or http:// is a branch name to gh: it never stands for another repository's PR.
+    [`gh pr merge github.com/someone/else/pull/7 --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
+    [`gh pr merge x/github.com/someone/else/pull/7 --squash --match-head-commit ${sha}`, /does not name the PR by its number/],
   ]) {
     out = merge(command);
     assert.equal(out.status, 2, command);
     assert.match(out.stderr, why, command);
   }
   assert.deepEqual(ghCalls(), []);
-  for (const command of [`gh pr merge '#7' --squash --match-head-commit ${sha}`, `gh pr merge https://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`]) {
+  for (const command of [`gh pr merge '#7' --squash --match-head-commit ${sha}`, `gh pr merge https://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`, `gh pr merge http://github.com/ildruido/my-app/pull/7 --squash --match-head-commit ${sha}`]) {
     ghAnswers({ runs: [run("CI", "failure")] });
-    assert.match(merge(command).stderr, /not green: CI \(failure\)/, command);
+    out = merge(command);
+    assert.match(out.stderr, /not green: CI \(failure\)/, command);
+    assert.match(out.stderr, /Merge only when every required check has finished green/, command);
     assert.equal(ghCalls()[0], `api ${R}/pulls/7`, command);
     ghAnswers({ runs: green });
     assert.equal(merge(command).status, 0, command);

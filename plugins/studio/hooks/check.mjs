@@ -701,7 +701,7 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
       route === "gh"
         ? `Merge blocked: ${verdict}. This check reads the checks of the commit the merge names itself, from GitHub, at the moment of the merge ` +
             `(\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs\` shows what it reads). ` +
-            "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and name the PR's head commit: " +
+            "Merge only when every required check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and name the PR's head commit: " +
             `\`gh api -X PUT repos/${owner}/${repo}/pulls/${number}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`
         : `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
             `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
@@ -850,7 +850,8 @@ function ghAction(call) {
     const value = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => v).pop();
     if (sub === "merge" && has("--disable-auto")) return null;
     const named = value("-R", "--repo");
-    const url = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
+    // Only a real URL names another repository: without its scheme, gh reads the word as a branch of this one.
+    const url = /^https?:\/\/[^/\s]*github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
     // gh takes the repository from a PR's URL, whatever `-R` says: with both, this check can't be sure which one gh uses.
     if (named !== undefined && url) return { text: `gh pr ${sub}`, unknown: "it names the repository twice, with `-R` and with the PR's URL; write only one of them" };
     const here = named !== undefined || url ? null : ghRepoHere(call);
