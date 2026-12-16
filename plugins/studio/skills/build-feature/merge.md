@@ -2,6 +2,8 @@
 
 Read when you reach a merge or need the detail behind CLAUDE.md "Git workflow". Harness-owned: don't edit it in an app.
 
+Write the owner and the repository out (`repos/<owner>/<repo>`, from `git remote get-url origin`), never `{owner}/{repo}`: a thread starts above the clone, where gh can't fill it in, and the merge gate matches the checks read by the literal name.
+
 ## Git rules
 
 - Never commit straight to `main`. One branch per backlog item: `feat/<id>-<slug>`, `fix/<id>-<slug>`, `chore/<slug>`.
