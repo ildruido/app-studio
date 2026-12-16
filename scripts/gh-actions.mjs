@@ -11,7 +11,7 @@ export const gh = {
   /** Open a PR (a draft by default: finish marks it ready when CI should run). */
   createPr: (R, { title, head, base = "main", draft = true, body }) => withBody("POST", `${repoPath(R)}/pulls`, { title, head, base, draft, body }),
   readPr: (R, n) => `gh api ${repoPath(R)}/pulls/${n}`,
-  /** Check runs of one commit, whole and unfiltered: the merge gate accepts exactly this read as "the checks were read". */
+  /** Check runs of one commit, whole and unfiltered (an app's merge gate reads the same from GitHub itself when a thread merges, #474). */
   checkRuns: (R, sha) => `gh api ${repoPath(R)}/commits/${sha}/check-runs`,
   /** One CI job (its steps with their conclusions); the id is a check run's id. */
   readJob: (R, jobId) => `gh api ${repoPath(R)}/actions/jobs/${jobId}`,

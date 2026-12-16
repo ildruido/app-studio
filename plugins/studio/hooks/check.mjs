@@ -19,7 +19,7 @@
 // Exit code 2 sends the output back to Claude as a blocking error to fix.
 // Shared studio harness file: change it in app-studio, not in an app.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -621,6 +621,13 @@ function originRepo() {
   const m = /[/:]([^/:]+)\/([^/]+?)(?:\.git)?\/?$/.exec((res.stdout ?? "").trim());
   return res.status === 0 && m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
 }
+// Used by the merge gate's reads from GitHub (#474); declared here because the old-tool route above the gh section uses them too.
+const GH_BUDGET_MS = 36000;
+const ghStarted = Date.now();
+const ghSaid = (res) => (`${res.stderr ?? ""}`.trim().split("\n")[0] || (res.error ? (res.error.code === "ENOENT" ? "the gh command line was not found" : res.error.code === "ETIMEDOUT" ? "GitHub took too long to answer" : String(res.error.message)) : `gh exited ${res.status}`)).slice(0, 200);
+/** The checks the gate read for the merge it is judging, for the hook log. */
+let checksRead = "";
+const PASSED = ["success", "skipped", "neutral"];
 const block = (msg) => {
   process.stderr.write(`${msg}\n`);
   process.exit(2);
@@ -654,7 +661,7 @@ function ownerMergedRepos() {
  * The merge and write rules, for one GitHub action whichever way it is made (a GitHub tool, or the gh command line).
  * kind: "merge" | "merges" (the branch-merge endpoint) | "automerge" | "review" | "write". Blocks (exit 2) or returns.
  */
-async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route, transcript }) {
+async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route, transcript, form }) {
   const mine = originRepo();
   const key = `${owner}/${repo}`.toLowerCase();
   if (isHarnessRepo(owner, repo) && !(mine ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
@@ -687,17 +694,31 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
   if (kind === "review" || !here) return;
   if (kind === "merges")
     block(`Merge blocked: merge this app's work through its pull request (\`gh api -X PUT repos/${owner}/${repo}/pulls/<number>/merge\`), so its checks and its review and QA results are judged.`);
-  const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha }, route);
+  const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha, form }, route);
   if (verdict) {
+    const number = /^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>";
     block(
-      `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
-        `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
-        "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and merge that same commit: " +
-        `\`gh api -X PUT repos/${owner}/${repo}/pulls/${/^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>"}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`,
+      route === "gh"
+        ? `Merge blocked: ${verdict}. This check reads the checks of the commit the merge names itself, from GitHub, at the moment of the merge ` +
+            `(\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs\` shows what it reads). ` +
+            "Merge only when every required check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and name the PR's head commit: " +
+            `\`gh api -X PUT repos/${owner}/${repo}/pulls/${number}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`
+        : `Merge blocked: ${verdict}. Right before merging, read the checks of the PR's head commit, alone in one command: ` +
+            `\`gh api repos/${owner}/${repo}/commits/<head sha>/check-runs --jq '{check_runs: [.check_runs[] | {id, name, status, conclusion}]}'\`. ` +
+            "Merge only when every check has finished green (CI for code, Harness for Markdown, .claude/ and workflows; a PR may have one or both), and merge that same commit: " +
+            `\`gh api -X PUT repos/${owner}/${repo}/pulls/${number}/merge -f merge_method=squash -f sha=<head sha>\`. Wait for running checks; fix red ones.`,
     );
   }
   const results = (await import("./verdict.mjs")).verdictProblems(root);
   if (results.length) block(`Merge blocked: the review and QA results don't cover this commit.\n${results.map((r) => `- ${r}`).join("\n")}`);
+  // An allowed merge through gh leaves one line in the hook log: what was merged and the checks this hook read for it (#474).
+  if (route === "gh" && kind === "merge" && checksRead) {
+    try {
+      appendFileSync(process.env.STUDIO_HOOK_LOG || "/tmp/studio-hooks.log", `${new Date().toISOString()} merge allowed: ${owner}/${repo}#${pullNumber ?? "?"} at ${sha}, checks read from GitHub by the gate: ${checksRead}\n`);
+    } catch {
+      // The log must never break a hook.
+    }
+  }
 }
 
 if (mode === "merge") {
@@ -829,7 +850,10 @@ function ghAction(call) {
     const value = (...names) => opts.filter(([n]) => names.includes(n)).map(([, v]) => v).pop();
     if (sub === "merge" && has("--disable-auto")) return null;
     const named = value("-R", "--repo");
-    const url = /github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
+    // Only a real URL names another repository: without its scheme, gh reads the word as a branch of this one.
+    const url = /^https?:\/\/[^/\s]*github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/i.exec(rest[0] ?? "");
+    // gh takes the repository from a PR's URL, whatever `-R` says: with both, this check can't be sure which one gh uses.
+    if (named !== undefined && url) return { text: `gh pr ${sub}`, unknown: "it names the repository twice, with `-R` and with the PR's URL; write only one of them" };
     const here = named !== undefined || url ? null : ghRepoHere(call);
     const repo = named !== undefined ? namedRepo(named) : url ? { owner: url[1], repo: url[2] } : (here.repos?.[0] ?? null);
     return {
@@ -837,7 +861,9 @@ function ghAction(call) {
       repo,
       repos: here?.repos,
       noRepo: here?.why,
-      pullNumber: url?.[3] ?? rest[0],
+      pullNumber: url?.[3] ?? `${rest[0] ?? ""}`.replace(/^#(?=\d+$)/, ""),
+      // A merge has to name the PR by its number (or its URL), so this check can read that PR's head and required checks.
+      form: sub === "merge" && !has("--auto") && !url && !/^#?\d+$/.test(rest[0] ?? "") ? "the merge call does not name the PR by its number (`gh pr merge <number> ...`; not a branch name, a variable or nothing), so this check can't read which PR it merges" : undefined,
       sha: value("--match-head-commit"),
       approves: sub === "review" && has("-a", "--approve"),
       text: `gh pr ${sub}`,
@@ -887,7 +913,16 @@ function ghAction(call) {
     const event = field("event");
     approves = input ? null : event === undefined ? false : vague(event) || event.startsWith("@") ? null : /^approve$/i.test(event);
   }
-  return { kind, repo, repos: here?.repos, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text };
+  // A merge whose PR or commit GitHub may read differently from this check (#474 review): the PR number not written as a
+  // number, a body file (gh then sends the fields in the query string and the file as the body), or the commit given twice.
+  let form;
+  if (kind === "merge") {
+    if (!/^\d+$/.test(tail[1] ?? "")) form = "the merge call does not write the PR number as a number (`pulls/<number>/merge`; not a variable), so this check can't read which PR it merges";
+    else if (/[?#]/.test(rest[0])) form = "the merge call carries a query string in its path, so this check can't read what GitHub is asked to merge; pass the fields in the command (`-f merge_method=squash -f sha=<head sha>`)";
+    else if (input) form = "the merge call takes its body from a file (`--input`), so this check can't read which commit it merges; pass the fields in the command (`-f merge_method=squash -f sha=<head sha>`)";
+    else if (fields.filter((f) => f.startsWith("sha=")).length > 1) form = "the merge call names the commit more than once, so this check can't tell which one GitHub merges; write `-f sha=<head sha>` once";
+  }
+  return { kind, repo, repos: here?.repos, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text, form };
 }
 
 /** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
@@ -922,28 +957,147 @@ async function ghGate(cmd, cwd, transcript) {
       const covered = (isHarnessRepo(repo.owner, repo.repo) && !(mine ?? "").endsWith("/app-studio")) || key === mine || ownerMergedRepos().includes(key);
       if (!covered) continue;
       if (a.unclear) undetermined("the method or the path holds something only the shell can expand");
-      await githubRules({ kind: a.kind, owner: repo.owner, repo: repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript });
+      await githubRules({ kind: a.kind, owner: repo.owner, repo: repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript, form: a.form });
     }
   }
 }
 
-/** Why the merge must wait, or "" when the latest check read (after the last push) is all green. */
+// ---- What the merge gate reads from GitHub itself (#474) ----
+// No transcript and no file a session writes is involved, so the answer can't be missing, stale or hand-made.
+// The hook must answer well inside its own time limit (a hook that times out lets the call through), so every read
+// shares one budget: one retry per read while there is time, then a clean refusal.
+/** One GET through the gh command line (the thread's own sign-in, so a private repo reads like a public one). Returns { body } or { error, http }. */
+function ghGet(path) {
+  let res;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const left = GH_BUDGET_MS - (Date.now() - ghStarted);
+    if (left < 1000) return { error: res ? ghSaid(res) : "GitHub took too long to answer" };
+    res = spawnSync("gh", ["api", path], { encoding: "utf8", timeout: Math.min(9000, left), maxBuffer: 32 * 1024 * 1024 });
+    if (res.status === 0) break;
+    // An answer from GitHub that says no (not found, no access) is final; only a failed connection is tried again.
+    if (/HTTP 4\d\d/.test(`${res.stderr ?? ""}`)) break;
+  }
+  if (res.status !== 0) return { error: ghSaid(res), http: Number(/HTTP (\d{3})/.exec(`${res.stderr ?? ""}`)?.[1]) || null };
+  try {
+    return { body: JSON.parse(res.stdout) };
+  } catch {
+    return { error: "GitHub's answer was not JSON" };
+  }
+}
+
+/** Every check run of a commit, all pages. Returns { runs } or { error }. */
+function readCheckRuns(R, sha) {
+  const runs = [];
+  for (let page = 1; page <= 10; page++) {
+    const got = ghGet(`${R}/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    if (got.error) return got;
+    if (!Array.isArray(got.body?.check_runs)) return { error: "GitHub's answer holds no list of check runs" };
+    runs.push(...got.body.check_runs);
+    if (!got.body.check_runs.length || runs.length >= Number(got.body.total_count ?? 0)) return { runs };
+  }
+  return { error: "the commit has more than 1000 check runs" };
+}
+
+
+/**
+ * Why a merge through gh must wait, or "" when it may go: read from GitHub at the moment of the merge.
+ * Which checks count: those the rulesets of the PR's base branch require, each one's latest run, a skipped one counted
+ * as passed (as GitHub does). A repository whose rulesets require none, or whose rulesets can't be read (GitHub answers
+ * 403 or 404, as for a private repository on a plan without rulesets), has every check of the commit counted instead.
+ */
+function ghMergeVerdict(pr, sha) {
+  if (![pr.owner, pr.repo].every((x) => /^[\w.-]+$/.test(`${x ?? ""}`))) return "the owner or the repository name in the merge call can't be read";
+  const R = `repos/${pr.owner}/${pr.repo}`;
+  const unread = (what, got) => `this check could not read ${what} from GitHub (${got.error}), so the PR's checks can't be confirmed. Nothing was merged; try again when GitHub answers, or tell the App Creator what it said`;
+  // The PR: its head (the commit named must be it) and its base branch (whose rulesets say which checks are required).
+  let base = null;
+  if (/^\d+$/.test(`${pr.pullNumber ?? ""}`)) {
+    const pull = ghGet(`${R}/pulls/${pr.pullNumber}`);
+    if (pull.error) return unread(`PR #${pr.pullNumber} of ${pr.owner}/${pr.repo}`, pull);
+    const head = `${pull.body?.head?.sha ?? ""}`.toLowerCase();
+    if (!head) return unread(`PR #${pr.pullNumber} of ${pr.owner}/${pr.repo}`, { error: "GitHub's answer names no head commit" });
+    if (!head.startsWith(sha)) return `the commit the merge names (${sha.slice(0, 12)}) is not the head of PR #${pr.pullNumber} (${head.slice(0, 12)}): something was pushed since. Read the PR again and judge the checks of its head commit`;
+    base = pull.body?.base?.ref ?? null;
+    // From here on the full head commit is read, never a short form GitHub could take for a branch or tag of that name.
+    sha = head;
+  }
+  let required = [];
+  if (base) {
+    const rules = ghGet(`${R}/rules/branches/${base.split("/").map(encodeURIComponent).join("/")}?per_page=100`);
+    if (rules.error && ![403, 404].includes(rules.http)) return unread(`the rules of ${base}`, rules);
+    for (const rule of Array.isArray(rules.body) ? rules.body : [])
+      if (rule?.type === "required_status_checks") for (const c of rule.parameters?.required_status_checks ?? []) if (c?.context && !required.includes(c.context)) required.push(c.context);
+  }
+  const got = readCheckRuns(R, sha);
+  if (got.error) return unread(`the checks of ${sha.slice(0, 12)}`, got);
+  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's, supersedes the older one.
+  const latest = new Map();
+  for (const r of got.runs) {
+    const prev = latest.get(r.name);
+    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
+  }
+  const state = (r) => (r.status === "completed" ? r.conclusion : r.status);
+  if (!required.length) {
+    checksRead = `no ruleset names required checks, so every check counts: ${[...latest.values()].map((r) => `${r.name}=${state(r)}`).join(", ")}`;
+    return runsVerdict(got.runs);
+  }
+  // A required check can also be reported as a commit status (an outside service): read those only when one is not among the check runs.
+  const found = new Map(required.filter((n) => latest.has(n)).map((n) => [n, state(latest.get(n))]));
+  if (found.size < required.length) {
+    const st = ghGet(`${R}/commits/${sha}/status?per_page=100`);
+    if (st.error) return unread(`the statuses of ${sha.slice(0, 12)}`, st);
+    for (const x of st.body?.statuses ?? []) if (required.includes(x.context) && !found.has(x.context)) found.set(x.context, x.state === "pending" ? "in_progress" : x.state);
+  }
+  checksRead = `required by the rules of ${base}: ${required.map((n) => `${n}=${found.get(n) ?? "missing"}`).join(", ")}`;
+  const names = (list) => list.map((n) => `"${n}"`).join(", ");
+  const missing = required.filter((n) => !found.has(n));
+  if (missing.length) return `the rules of ${base} require ${names(required)}, and ${names(missing)} ${missing.length === 1 ? "has" : "have"} not run on ${sha.slice(0, 12)} (not started yet, or this PR's workflows never start ${missing.length === 1 ? "it" : "them"})`;
+  const pending = required.filter((n) => ["queued", "in_progress", "waiting", "requested", "pending"].includes(found.get(n)));
+  if (pending.length) return `required checks still running: ${pending.join(", ")}`;
+  const red = required.filter((n) => !PASSED.includes(found.get(n)));
+  if (red.length) return `required checks not green: ${red.map((n) => `${n} (${found.get(n)})`).join(", ")}. Open the red check, fix what it reports and push`;
+  if (![...latest.values()].some((r) => r.conclusion === "success") && ![...found.values()].includes("success")) return "no check has passed yet (all were skipped)";
+  return "";
+}
+
+/** Why a list of check runs is not all green, or "" when it is. Every check counts. */
+function runsVerdict(runs) {
+  if (!Array.isArray(runs) || !runs.length) return "the PR has no checks yet (they may not have started)";
+  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's,
+  // supersedes the older one (the higher id is newer; without ids, GitHub lists the newest first).
+  const latest = new Map();
+  for (const r of runs) {
+    const prev = latest.get(r.name);
+    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
+  }
+  runs = [...latest.values()];
+  const pending = runs.filter((r) => r.status !== "completed").map((r) => r.name);
+  if (pending.length) return `checks still running: ${pending.join(", ")}`;
+  const red = runs.filter((r) => !PASSED.includes(r.conclusion)).map((r) => `${r.name} (${r.conclusion})`);
+  if (red.length) return `checks not green: ${red.join(", ")}`;
+  if (!runs.some((r) => r.conclusion === "success")) return "no check has passed yet (all were skipped)";
+  return "";
+}
+
+/**
+ * Why the merge must wait, or "" when its checks are green. Through gh the hook reads them from GitHub itself
+ * (`ghMergeVerdict`). Through the old GitHub tools (a backstop: threads no longer have them) it looks for the latest
+ * check read, after the last push, in the session transcript.
+ */
 function mergeVerdict(transcript, pr, route) {
   // Through gh, checks belong to a commit, not to a PR number: the merge has to name the commit it merges.
   const sha = /^[0-9a-f]{7,40}$/i.test(`${pr.sha ?? ""}`) ? `${pr.sha}`.toLowerCase() : null;
-  if (route === "gh" && !sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
+  if (route === "gh") {
+    if (!sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
+    if (pr.form) return pr.form;
+    // Anything unexpected in GitHub's answers refuses: a hook that crashes (exit 1) would let the merge through.
+    try {
+      return ghMergeVerdict(pr, sha);
+    } catch (e) {
+      return `this check could not judge what GitHub answered about the PR's checks (${String(e?.message ?? e).slice(0, 120)}), so they can't be confirmed. Nothing was merged`;
+    }
+  }
   const sameRepo = (owner, repo) => `${owner}/${repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
-  /**
-   * True when a Bash command is one whole, unfiltered read of the check runs of the commit being merged: `gh api` and
-   * the path alone, or with exactly the short form the block message gives. A filter, a query or another command beside
-   * it could hide a red or running check, so none of those count.
-   */
-  const readsChecks = (command) => {
-    const m = /^gh api \/?repos\/([^/\s'"]+)\/([^/\s'"]+)\/commits\/([0-9a-f]{7,40})\/check-runs(?: --jq '\{check_runs: \[\.check_runs\[\] \| \{id, name, status, conclusion\}\]\}')?$/i.exec(`${command ?? ""}`.trim());
-    if (!m || !sha) return false;
-    const read = m[3].toLowerCase();
-    return sameRepo(m[1], m[2]) && (read.startsWith(sha) || sha.startsWith(read));
-  };
   if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
   const uses = new Map();
   let lastPush = -1;
@@ -976,7 +1130,7 @@ function mergeVerdict(transcript, pr, route) {
             /^\d+$/.test(`${pr.pullNumber ?? ""}`) &&
             Number(inp.pullNumber) === Number(pr.pullNumber) &&
             sameRepo(inp.owner, inp.repo);
-          if (viaTool || (use?.name === "Bash" && readsChecks(inp.command))) {
+          if (viaTool) {
             const text = typeof b.content === "string" ? b.content : (b.content ?? []).map((c) => c?.text ?? "").join("");
             lastRead = { i, text };
           }
@@ -996,21 +1150,7 @@ function mergeVerdict(transcript, pr, route) {
       return "the last read of the PR's checks couldn't be understood";
     }
   }
-  if (!Array.isArray(runs) || !runs.length) return "the PR has no checks yet (they may not have started)";
-  // Only each check's latest run counts, as on GitHub: a re-run, or the run that replaced a draft's,
-  // supersedes the older one (the higher id is newer; without ids, GitHub lists the newest first).
-  const latest = new Map();
-  for (const r of runs) {
-    const prev = latest.get(r.name);
-    if (!prev || (r.id != null && prev.id != null && Number(r.id) > Number(prev.id))) latest.set(r.name, r);
-  }
-  runs = [...latest.values()];
-  const pending = runs.filter((r) => r.status !== "completed").map((r) => r.name);
-  if (pending.length) return `checks still running: ${pending.join(", ")}`;
-  const red = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion)).map((r) => `${r.name} (${r.conclusion})`);
-  if (red.length) return `checks not green: ${red.join(", ")}`;
-  if (!runs.some((r) => r.conclusion === "success")) return "no check has passed yet (all were skipped)";
-  return "";
+  return runsVerdict(runs);
 }
 
 if (mode === "commit") {
@@ -1019,7 +1159,12 @@ if (mode === "commit") {
     process.stderr.write(`${HARNESS_MSG}\nJudged: ${judged}.\n`);
     process.exit(2);
   }
-  await ghGate(input.tool_input?.command, input.cwd, input.transcript_path);
+  // Anything unexpected while judging a gh call refuses it: a hook that crashes (exit 1) would let the call through.
+  try {
+    await ghGate(input.tool_input?.command, input.cwd, input.transcript_path);
+  } catch (e) {
+    block(`Blocked: this check failed while reading the GitHub calls in this command (${String(e?.message ?? e).slice(0, 160)}), so it can't apply the merge and write rules. Write the GitHub call as its own plain command and run it again; if it fails again, tell the App Creator and file a \`harness-idea\` issue.`);
+  }
   // Needs no dependencies: the health check uses Node built-ins only.
   if (!isCommit(input.tool_input?.command)) process.exit(0);
   const sync = join(root, ".claude", "studio", "studio-sync.mjs");
