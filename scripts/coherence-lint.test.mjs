@@ -120,7 +120,7 @@ test("a module's agent must not re-read CLAUDE.md", () => {
 test("a model is named only in the Models table and in front matter", () => {
   const table = "# Harness\n\n## Models\n\n| Role | Model | Effort | Used for |\n|---|---|---|---|\n| the standard thread model | Sonnet | medium | threads |\n| the review model | Opus | high | reviews |\n\n## Next\n\nText.\n";
   const agent = (model) => `---\nname: helper\ndescription: Helps.\nmodel: ${model}\n---\n\nYou help.\n`;
-  const ok = { ...good, "plugins/studio/skills/harness-sync/SKILL.md": skill("harness-sync", "Sync the harness - when asked."), "README.md": "Skills: `alpha`, `harness-sync`.", "plugins/studio/templates/CLAUDE.md": "Harness: skills `alpha`, `harness-sync`.", "plugins/studio/skills/harness-sync/harness.md": table, "plugins/studio/agents/helper.md": agent("opus"), "docs/governance/model-review.md": "Reviewed on Sonnet.", "packs/ai-web/managed/STACK.md": "Default `claude-haiku-5-5`." };
+  const ok = { ...good, "plugins/studio/skills/harness-sync/SKILL.md": skill("harness-sync", "Sync the harness - when asked."), "README.md": "Skills: `alpha`, `harness-sync`.", "plugins/studio/templates/CLAUDE.md": "Harness: skills `alpha`, `harness-sync`.", "plugins/studio/skills/harness-sync/harness.md": table, "plugins/studio/agents/helper.md": agent("opus"), "docs/governance/reviews.md": "Reviewed on Sonnet.", "packs/ai-web/managed/STACK.md": "Default `claude-haiku-5-5`." };
   assert.equal(run(ok).code, 0, run(ok).out);
   const prose = run({ ...ok, "plugins/studio/templates/project-instructions.md": "Threads run on Sonnet." });
   assert.equal(prose.code, 1); assert.match(prose.out, /project-instructions\.md:1: names a model in prose/);
