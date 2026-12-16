@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The cheap, automatic part of the skills coherence check (the judgement part is docs/COHERENCE-REVIEW.md).
+// The cheap, automatic part of the skills coherence check (the judgement part is docs/governance/reviews.md).
 // Fails on drift that is checkable without reading for meaning:
 //   1. each skill's front matter: name = folder, one-line description, short, no ": " (the core's skills and
 //      the ones a module ships in packs/<name>/skills/; a module's agents: name = file, a description)
@@ -140,7 +140,7 @@ const MODELS_FILE = "plugins/studio/skills/harness-sync/harness.md";
 const MODEL_NAME = /\b(opus|sonnet|haiku|fable)\b/i;
 // Files that name a model for another reason, each with that reason.
 const MODEL_ALLOW = [
-  [/^docs\/governance\/model-review\.md$/, "the log of model reviews names the models each one tested"],
+  [/^docs\/governance\/reviews\.md$/, "the reviews page logs the model reviews and names the models each one tested"],
   [/^packs\/ai-web\/(managed|starter)\//, "the models an app's own AI feature calls, not the models threads run on"],
   [/^docs\/(wiki|audits)\//, "human pages and dated audit records are not rules"],
 ];

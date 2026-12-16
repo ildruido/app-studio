@@ -61,8 +61,8 @@ Claude recommends; the App-Studio Owner decides anything that changes how they w
 - **Changing this model:** the three classes are a starting point. When they ask for too much approval or too little, the Owner moves a kind of change to another class: one PR that changes this table and its copy in code together, with the Owner's own OK. What to watch: how often an independent review escalates, and how often the Owner's OK was a formality ([ci-and-merge.md](governance/ci-and-merge.md) says how to count both).
 <!-- approval-rules:end -->
 
-- **Model review:** when a new model becomes the default, or about every 15 releases, the coordinator proposes a harness review in one line with its cost: a re-audit and a removal test of the listed workarounds ([model-review.md](governance/model-review.md)). Guidance only.
-- **Also in [building.md](governance/building.md):** the checks before a PR, how skills are drafted (skill-creator), the coherence review, and how scenarios are written. Propose a coherence review in one line after a change to this file, a skill, the app template or the routing; it runs only after the App-Studio Owner says yes.
+- **Reviews:** the model review, the coherence review and the harness audit are three sections of one page, [reviews.md](governance/reviews.md): one trigger (a new default model for app threads, or the App-Studio Owner asking), what each checks and costs, how to run it. The coordinator proposes one in a line with its cost and it runs only after the App-Studio Owner says yes; none is scheduled. The harness audit is never proposed by itself.
+- **Also in [building.md](governance/building.md):** the checks before a PR, how skills are drafted (skill-creator) and how scenarios are written.
 
 ## 6. How changes reach apps
 
@@ -87,3 +87,8 @@ Changes that apps experience (the loader, the bootstrap, the merge flow, the app
 ## 9. Repo settings that protect `main`
 
 The Admin set GitHub's merge settings and the `main` ruleset once; CI's `check` decides the rest: the tier, the `owner-ok` and `review-ok` labels (section 5), the branch live-check gate, the merge queue and the off switch (`ALL_NEED_OWNER`). A PR can't change how it is judged: `ci.yml` runs only from `main`, any change under `.github/` needs an independent review, and a change to the approval model needs the Owner. Details and settings: [ci-and-merge.md](governance/ci-and-merge.md).
+
+## 10. Two standing rules for what changes
+
+- **A harness change needs a report from a real app.** A change to the harness starts from a `harness-idea` that says what happened in an app (section 3). Internal improvements that no app reported wait for a batch the App-Studio Owner opens. Two exemptions: a safety fix, and a red loader canary.
+- **A written rule becomes code when the model has broken it, or when a mistake would be costly; not to save tokens.** Where a hook enforces a rule, the prose says it in one line. Code never sets a verdict that needs judgement. The harness audit ([reviews.md](governance/reviews.md)) stays available and is never proposed by itself.
