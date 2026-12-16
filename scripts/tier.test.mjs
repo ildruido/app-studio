@@ -45,8 +45,12 @@ test("the approval rules themselves are the owner tier: the model in code, its t
   assert.ok(changed.kinds.includes("approval-rules"));
   // a rule change elsewhere in GOVERNANCE is a rule file: the review tier
   assert.equal(run(doc("| a | b | c |"), doc("| a | b | c |", "Other text here, never.")).tier, "review");
-  // a clearer phrase inside the marked part is wording only
-  assert.equal(run(doc("| A product thing | b | c |"), doc("| A product matter | b | c |")).tier, "auto");
+  // inside the marked part there is no wording-only pass: one word can turn a rule around
+  assert.equal(run(doc("| A product thing | b | c |"), doc("| A product matter | b | c |")).tier, "owner");
+  assert.equal(run(doc("- a review on a different model"), doc("- a review on a same model")).tier, "owner");
+  assert.equal(run(doc("- a read-only review thread"), doc("- a writing review thread")).tier, "owner");
+  // the same small edit outside the marks stays wording only
+  assert.equal(run(doc("| a | b | c |", "Other text here."), doc("| a | b | c |", "Other words here.")).tier, "auto");
   // a lost mark, or marks that appear, count as a change to the approval rules
   assert.equal(run(doc("| a | b | c |"), doc("| a | b | c |").replace(MARKS.end, "")).tier, "owner");
   assert.equal(run("# T\n", doc("| a | b | c |")).tier, "owner");
@@ -80,6 +84,8 @@ test("removing or skipping a test sends the PR to the review tier; adding one do
   assert.equal(tier(["packs/web/a.test.ts"], { before: files({ "packs/web/a.test.ts": "it('a', () => {})\nit('b', () => {})" }), after: files({ "packs/web/a.test.ts": "it('a', () => {})" }) }), "review");
   assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("test(", "test.skip(") }) }), "review");
   assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("test(", "test.todo(") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("() => {}", "{ skip: true }, () => {}") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("() => {}", "{ timeout: 5, todo: true }, () => {}") }) }), "review");
   assert.equal(tier([f], { before: files({ [f]: t(3).replace("test(", "test.skip(") }), after: files({ [f]: t(3) }) }), "auto");
 });
 

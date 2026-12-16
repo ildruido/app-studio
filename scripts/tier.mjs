@@ -85,7 +85,8 @@ export function wordingOnly(before, after) {
 
 const count = (text, re) => (text ? (text.match(re) ?? []).length : 0);
 const TEST_CASE = /^\s*(test|it)(\.\w+)*\s*\(/gm;
-const SKIPPED = /^\s*(test|it|describe)\.(skip|todo)\s*\(/gm;
+// A skipped test: test.skip( / it.todo( / describe.skip(, or node:test's option { skip: ... } / { todo: ... }.
+const SKIPPED = /^\s*(test|it|describe)\.(skip|todo)\s*\(|[{,]\s*(skip|todo)\s*:/gm;
 
 /** A changelog line that asks someone to do a manual step (not "No **App action**" or "**App action:** none"). */
 export function addsAction(line) {
@@ -123,9 +124,10 @@ export function classify({ changed, before, after, addedChangelog = [], labels =
     if (k?.id === "rule-file") {
       const [b, a] = [before(f) ?? "", after(f) ?? ""];
       if (f === GOVERNANCE) {
-        // The approval rules themselves: the part of GOVERNANCE between the two marks. A lost mark counts as a change.
+        // The approval rules themselves: the part of GOVERNANCE between the two marks. Any change there counts, a single word too
+        // (the wording check cannot tell "a different model" from "the same model"), and so does a lost mark.
         const [bb, ab] = [approvalBlock(b), approvalBlock(a)];
-        if (bb !== ab && !(bb !== null && ab !== null && wordingOnly(bb, ab).ok)) raise("approval-rules", `${f}: the approval rules changed`);
+        if (bb !== ab) raise("approval-rules", `${f}: the approval rules changed`);
       }
       const r = wordingOnly(b, a);
       if (r.ok) raise("other", `${f}: wording only (${r.words} words)`);

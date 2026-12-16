@@ -559,7 +559,7 @@ export function rearm(d, pr, R = ownerRepo()) {
 
 function printStep(d0) {
   const d = rearm(d0, loadState()?.pr, ownerRepo());
-  const head = { do: "DO", wait: "WAIT", ask: "ASK THE OWNER", review: "ASK FOR AN INDEPENDENT REVIEW", hold: "WAIT FOR THE INDEPENDENT REVIEW", fix: "JUDGEMENT NEEDED", facts: "COLLECT FACTS", done: "DONE", local: "LOCAL" }[d.type];
+  const head = { do: "DO", wait: "WAIT", ask: "ASK THE OWNER", review: "WAIT FOR AN INDEPENDENT REVIEW (ask the coordinator for it first)", hold: "WAIT FOR THE INDEPENDENT REVIEW", fix: "JUDGEMENT NEEDED", facts: "COLLECT FACTS", done: "DONE", local: "LOCAL" }[d.type];
   console.log(`\n== ${head}: ${d.text}`);
   if (d.ask) console.log(`\n${d.ask}\n`);
   (d.steps ?? []).forEach((s, i) => console.log(`${i + 1}. ${s}`));
