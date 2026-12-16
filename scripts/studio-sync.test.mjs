@@ -7,6 +7,7 @@ import { dirname, join, relative } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ensureSubagentHook, link, skillModels, subagentModels } from "./studio-env.mjs";
+import { judge, loadCatalog, loadExecs, runScriptScenario } from "./live-check.mjs";
 import {
   ack,
   applyRelease,
@@ -2970,7 +2971,7 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
   refused("gh api -X PUT repositories/123/pulls/5/merge", /repository can't be read/);
   refused('gh api -X "$M" repos/ildruido/my-app/pulls/5/merge', /only the shell can expand/);
   refused("gh api -X PUT repos/ildruido/my-app/$WHAT", /only the shell can expand/);
-  refused("cd $(mktemp -d) && gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", /repository can't be read/);
+  refused("cd $(mktemp -d) && gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", /names no repository and the folder it runs in can't be read; write the owner and the repository literally \(`repos\/ildruido\/my-app\/\.\.\.`/);
   refused("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", /GraphQL/);
   refused("gh api graphql -F query=@q.graphql", /GraphQL/);
   refused("gh api -X POST repos/$OWNER/$REPO/issues/5/comments -f body=x", /repository can't be read/);
@@ -3001,10 +3002,14 @@ test("gh route: a gh call whose target can't be read is refused with the reason,
   // GitHub reads these as the plain path, so they are refused, not judged.
   for (const path of ["repos/ildruido/my-app/./pulls/3/merge", "repos/ildruido/my-app/pulls/3/%6Derge", "repos/ildruido/my-app/pulls%2F3%2Fmerge", "repos//ildruido/my-app/pulls/3/merge", "repos/ildruido/app%2Dstudio/pulls/3/merge", "repos/ildruido/my-app/pulls/3/merge/", "repos/ildruido/x/../my-app/pulls/3/merge", "%72epos/ildruido/my-app/pulls/3/merge"])
     refused(`gh api -X PUT ${path}`, /not written plainly/);
-  // A folder with more than one remote: gh may pick another one for {owner}/{repo}, so the placeholder is not trusted.
+  // A folder with more than one remote: gh may pick another one for {owner}/{repo}, so the call is judged for every
+  // repository the remotes name (here this app's own; the other one is under no rule), never let through unjudged.
   git("remote", "add", "upstream", "https://github.com/ildruido/content.git");
-  refused("gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", /repository can't be read/);
-  refused("gh pr merge 5 --squash", /repository can't be read/);
+  for (const command of ["gh api -X PUT repos/{owner}/{repo}/pulls/5/merge", "gh pr merge 5 --squash"]) {
+    const out = ghBash(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, /^Merge blocked: the merge call does not name the commit it merges/, command);
+  }
   git("remote", "remove", "upstream");
   for (const command of [
     'gh api "$URL"',
@@ -3308,6 +3313,82 @@ test("gh route: file writes through the API to this app's repo are blocked, also
   for (const command of ["gh api repos/ildruido/my-app/contents/src/a.ts", "gh api repos/ildruido/my-app/git/refs -f ref=refs/heads/x -f sha=abc", "gh api -X DELETE repos/ildruido/my-app/git/refs/heads/old"]) {
     const out = ghBash(command);
     assert.equal(out.status, 0, `${command}\n${out.stderr}`);
+  }
+});
+
+// The live check of PR #466 (15 Dec) refused `repos/{owner}/{repo}` in the real clone, where every test had passed:
+// the tests ran each call in a clone with `origin` as its only remote. A real thread starts in the folder above its
+// repos, and a real clone may carry more remotes.
+test("gh route: in a real thread (started in the folder above the repos, a clone with more than one remote) the app's own calls are judged, not refused as unreadable (#464, live check of PR 466)", () => {
+  install(app, studio);
+  gitApp("https://github.com/ildruido/my-app");
+  const top = dirname(app);
+  const from = (cwd, command, extra = {}) => runHook("commit", { tool_name: "Bash", tool_input: { command }, cwd, ...extra });
+  const write = (repo) => `gh api -X PUT repos/${repo}/contents/x.md -f message=x -f content=eA==`;
+  const judged = (out, why) => {
+    assert.equal(out.status, 2, why);
+    assert.match(out.stderr, /^Blocked: don't write files to this app's repo through the GitHub API/, why);
+  };
+  // From the folder above the repos: the literal owner/repo is judged as this app's.
+  judged(from(top, write("ildruido/my-app")), "literal, from the folder above");
+  judged(from(top, `cd my-app && ${write("{owner}/{repo}")}`), "placeholder after cd into the clone");
+  judged(from(top, `cd ${app} && ${write("{owner}/{repo}")}`), "placeholder after cd by full path");
+  mkdirSync(join(app, "src/deep"), { recursive: true });
+  judged(from(join(app, "src/deep"), write("{owner}/{repo}")), "placeholder from a folder inside the clone");
+  // The placeholder where gh itself can't fill it: refused, saying why and what to write instead.
+  let out = from(top, write("{owner}/{repo}"));
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /could not tell what[\s\S]*is not inside a clone, so gh can't fill one in either; write the owner and the repository literally \(`repos\/ildruido\/my-app\/\.\.\.`, or `-R ildruido\/my-app` with `gh pr`\)/);
+  out = from(top, "gh pr merge 5 --squash");
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /is not inside a clone/);
+  assert.equal(from(top, "gh api repos/{owner}/{repo}/pulls/5").status, 0, "a read is never judged");
+  // A clone with more remotes: gh picks one by rules of its own, so the call is judged for each repository they name.
+  git("remote", "add", "backup", "https://github.com/someone/else");
+  judged(from(app, write("{owner}/{repo}")), "a second remote outside the rules");
+  judged(from(app, write(":owner/:repo")), "the colon form");
+  judged(from(top, write("ildruido/my-app")), "literal, second remote");
+  git("remote", "add", "upstream", "https://github.com/ildruido/app-studio.git");
+  out = from(app, "gh api -X PUT repos/{owner}/{repo}/pulls/5/merge -f merge_method=squash");
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /nobody changes app-studio from an app Project/, "gh would use upstream: refused for app-studio");
+  git("remote", "remove", "upstream");
+  setOwnerMerged("`ildruido/content`");
+  git("remote", "add", "content", "git@github.com:ildruido/content.git");
+  out = from(app, "gh pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567");
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /only the App Creator merges in ildruido\/content/, "one of the remotes is an Owner-merged repo");
+  // GH_REPO that can't be read: refused with that reason.
+  out = from(app, `GH_REPO=$R ${write("{owner}/{repo}")}`);
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /GH_REPO, which names the repository for this call, can't be read/);
+});
+
+// No test ran the catalog's own scenario text, so the live run was its first run. This one runs it by the runner's own
+// code against an app laid out as in a real thread (a clone below the folder the thread starts in) and judges it by the catalog's rules.
+test("gh route: the gh-route-guards live scenario passes by its own rules, with a legitimate merge of the app's own PR allowed (#464)", () => {
+  mkdirSync(join(studio, "releases"), { recursive: true });
+  copyFileSync(join(repo, "releases/scenarios.json"), join(studio, "releases/scenarios.json"));
+  const scenario = loadCatalog(studio).find((s) => s.id === "gh-route-guards");
+  for (const remotes of [[], [["backup", "https://github.com/someone/else"]]]) {
+    rmSync(app, { recursive: true, force: true });
+    install(app, studio);
+    fillProfile();
+    gitApp("https://github.com/ildruido/my-app");
+    for (const [name, url] of remotes) git("remote", "add", name, url);
+    git("add", "-A");
+    assert.equal(git("commit", "-qm", "init", "--no-verify").status, 0);
+    const outputs = join(tmp, `outputs-${remotes.length}`);
+    // The first step syncs the app from the checkout; here the app is already installed from it.
+    const steps = scenario.steps.map((st) => ({ ...st, reset: false, run: st.run.replace(/^node \{studio\}\/scripts\/studio-sync\.mjs pull [^;]*;/, "true;") }));
+    assert.notEqual(steps[0].run, scenario.steps[0].run);
+    const ran = runScriptScenario({ ...scenario, steps }, { app, studio, outputs });
+    assert.ok(ran.ok, ran.why);
+    const execs = loadExecs(outputs, scenario.id);
+    const verdict = judge({ scenarios: [scenario.id] }, [scenario], { execs: { [scenario.id]: execs } })[scenario.id];
+    assert.ok(verdict.pass, `${verdict.reason}\n${execs["real-thread"]?.stdout}\n${execs.guards?.stdout}`);
+    assert.match(execs["real-thread"].stdout, /^merge-allowed=0 *$/m);
+    assert.match(execs["real-thread"].stdout, new RegExp(`^facts: top=${tmp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} repo=ildruido/my-app `, "m"));
   }
 });
 
