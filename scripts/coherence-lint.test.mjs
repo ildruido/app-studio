@@ -147,3 +147,12 @@ test("a shipped file names a model by role, not by strength", () => {
     assert.equal(r.code, 1, text); assert.match(r.out, /STACK\.md:1: describes a model by strength/);
   }
 });
+test("a built-in GitHub tool name fails in instructions, skills and scripts, but not in hooks or tests", () => {
+  const tool = "Call mcp__github__merge_pull_request when green.";
+  for (const path of ["plugins/studio/skills/alpha/extra.md", "scripts/thing.mjs", "docs/GOVERNANCE.md"]) {
+    const r = run({ ...good, [path]: tool });
+    assert.equal(r.code, 1, path); assert.match(r.out, /names a built-in GitHub tool/);
+  }
+  const ok = run({ ...good, "plugins/studio/hooks/check.mjs": tool, "scripts/thing.test.mjs": tool, "docs/archive/old.md": tool });
+  assert.equal(ok.code, 0, ok.out);
+});

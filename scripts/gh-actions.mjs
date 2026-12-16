@@ -32,5 +32,11 @@ export const gh = {
   /** A review (comment only) on a PR: the live-check mailbox. */
   postReview: (R, n, body) => withBody("POST", `${repoPath(R)}/pulls/${n}/reviews`, { event: "COMMENT", body }),
   runWorkflow: (R, file, ref = "main") => `gh api -X POST ${repoPath(R)}/actions/workflows/${file}/dispatches -f ref=${ref}`,
+  /** Open issues carrying one label (the queue read; page 1 of 100 is enough for the harness queue). */
+  listIssues: (R, label) => `gh api '${repoPath(R)}/issues?state=open&labels=${label}&per_page=100'`,
+  listPrs: (R) => `gh api '${repoPath(R)}/pulls?state=open&per_page=30'`,
+  /** Replaces the issue's whole label list. */
+  setLabels: (R, n, labels) => withBody("PUT", `${repoPath(R)}/issues/${n}/labels`, { labels }),
+  closeIssue: (R, n, reason) => withBody("PATCH", `${repoPath(R)}/issues/${n}`, { state: "closed", state_reason: reason }),
   rulesets: (R) => `gh api ${repoPath(R)}/rulesets`,
 };
