@@ -52,7 +52,7 @@
     ]
   },
   "status": {
-    "main": "pending"
+    "main": "passed 2026-12-16"
   },
   "notVerified": [
     "No real fresh thread has run the new canary yet: the tests pipe the gh call into the loader hook",

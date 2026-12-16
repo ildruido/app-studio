@@ -48,7 +48,7 @@
     ]
   },
   "status": {
-    "main": "pending"
+    "main": "passed 2026-12-16"
   },
   "notVerified": [
     "Not run in a real scheduled thread; tonight's run keeps the old instructions"
