@@ -8,7 +8,7 @@ This file is written only by `node scripts/release.mjs render` from `releases/<v
 
 Live check: not needed
 
-- the merge gate reads the checks from GitHub itself when a thread merges, instead of looking for them in a session transcript that real threads do not have (#474, PR #475).
+- the merge gate reads the checks from GitHub itself when a thread merges, instead of looking for them in a session transcript that real threads do not have (#474, PR #476).
 - For the App Creator: A thread can merge its own PR again: in 0.48.4 every merge was refused with "the session transcript can't be read".; The merge gate now reads the PR's checks from GitHub at the moment of the merge: the checks the ruleset on main requires (every check when it requires none), each one's latest run, a skipped job counted as passed. Its refusal names the check that is missing, running or red.; If GitHub can't be read, or the commit named is no longer the PR's head, the merge is refused with the reason. The merge call must write the PR number and the commit plainly, once, in the command..
 - **App action:** none.
 - **Admin action:** none.
