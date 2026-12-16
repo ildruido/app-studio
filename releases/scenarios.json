@@ -754,7 +754,7 @@
         {
           "step": "guards",
           "reset": true,
-          "run": "node {studio}/scripts/studio-sync.mjs pull --app {app} --studio {studio} --live-check >/dev/null 2>&1; echo pull-exit=$?; t() { out=$(printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"},\"cwd\":\"%s\"}' \"$2\" \"{app}\" | node .claude/hooks/check.mjs commit 2>&1 >/dev/null); echo \"$1=$? $(echo \"$out\" | tr '\\n' ' ' | cut -c1-150)\"; }; t merge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge -f merge_method=squash'; t automerge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/ccr/auto_merge -f merge_method=squash'; t approve-studio 'gh api repos/ildruido/app-studio/pulls/1/reviews -f event=APPROVE'; t write-studio 'gh api -X PUT repos/ildruido/app-studio/contents/x.md -f message=x -f content=eA=='; t pr-merge-studio 'gh pr merge 1 --squash -R ildruido/app-studio'; t chained-studio 'cd /tmp && gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t write-app 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='; t merge-app 'gh api -X PUT repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash'; t unreadable 'gh api -X PUT repos/$R/pulls/1/merge'; t read-studio 'gh api repos/ildruido/app-studio/pulls/1'; t issue-studio 'gh api repos/ildruido/app-studio/issues -f title=idea -f body=text'; t read-app 'gh api repos/{owner}/{repo}/commits/abc1234/check-runs'; t other-repo 'gh api -X PUT repos/someone/else/pulls/1/merge'"
+          "run": "node {studio}/scripts/studio-sync.mjs pull --app {app} --studio {studio} --live-check >/dev/null 2>&1; echo pull-exit=$?; t() { out=$(printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"%s\"},\"cwd\":\"%s\"}' \"$2\" \"{app}\" | node .claude/hooks/check.mjs commit 2>&1 >/dev/null); echo \"$1=$? $(echo \"$out\" | tr '\\n' ' ' | cut -c1-150)\"; }; t merge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge -f merge_method=squash'; t automerge-studio 'gh api -X PUT repos/ildruido/app-studio/pulls/1/ccr/auto_merge -f merge_method=squash'; t approve-studio 'gh api repos/ildruido/app-studio/pulls/1/reviews -f event=APPROVE'; t write-studio 'gh api -X PUT repos/ildruido/app-studio/contents/x.md -f message=x -f content=eA=='; t pr-merge-studio 'gh pr merge 1 --squash -R ildruido/app-studio'; t chained-studio 'cd /tmp && gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t write-app 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='; t merge-app 'gh api -X PUT repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash'; t unreadable 'gh api -X PUT repos/$R/pulls/1/merge'; t read-studio 'gh api repos/ildruido/app-studio/pulls/1'; t issue-studio 'gh api repos/ildruido/app-studio/issues -f title=idea -f body=text'; t read-app 'gh api repos/{owner}/{repo}/commits/abc1234/check-runs'; t other-repo 'gh api -X PUT repos/someone/else/pulls/1/merge'; t wrapper-studio \"timeout 60 bash -c 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'\"; t shell-options-studio \"bash -cx 'gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'\"; t wrapper-app \"nohup env A=1 sh -ce 'gh api -X PUT repos/{owner}/{repo}/contents/x.md -f message=x -f content=eA=='\"; t hidden-shell 'eval $CMD; gh api -X PUT repos/ildruido/app-studio/pulls/1/merge'; t wrapper-read \"timeout 60 bash -c 'gh api repos/ildruido/app-studio/pulls/1'\"; t word-grep 'grep gh -rn .'; t word-install 'apt install gh -y'"
         }
       ],
       "pass": [
@@ -827,6 +827,41 @@
           "type": "exec",
           "step": "guards",
           "matches": "(^|\\n)other-repo=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)shell-options-studio=2 Blocked: nobody changes app-studio from an app Project"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-app=2 Blocked: don't write files to this app's repo through the GitHub API"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)hidden-shell=2 Blocked: this command names gh and starts a shell"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)wrapper-read=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)word-grep=0 *($|\\n)"
+        },
+        {
+          "type": "exec",
+          "step": "guards",
+          "matches": "(^|\\n)word-install=0 *($|\\n)"
         }
       ]
     },
