@@ -21,7 +21,14 @@
   "checks": {
     "branch": [
       "gh-route-guards",
-      "merge-through-gh-thread"
+      "merge-through-gh-thread",
+      "harness-lock-real-folder"
+    ],
+    "skipped": [
+      {
+        "id": "failing-test-summary-and-note",
+        "reason": "this change does not touch the end-of-turn test hook; checked by hand at the #350 checkpoints"
+      }
     ],
     "main": []
   },
