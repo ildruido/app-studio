@@ -1,0 +1,32 @@
+{
+  "id": "20261202-464-ujorxy",
+  "date": "2026-12-02",
+  "bump": "patch",
+  "summary": "finish.mjs, the merge procedure and the app template's merge rule name gh api calls instead of GitHub tools threads no longer have",
+  "kind": "app-facing",
+  "refs": {
+    "issues": [
+      464
+    ],
+    "ideas": [],
+    "pr": 467
+  },
+  "appCreator": [
+    "After the next harness-sync, the merge steps in the app's instructions name gh api calls, the same ones finish.mjs prints; nothing about when a PR may merge changes."
+  ],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "checked by hand at the #350 checkpoints (1.0 batch rule 3); wording of the merge steps only"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "The write calls (assign, review request, mark ready, auto-merge, label, workflow dispatch) were not run on a real PR before this one",
+    "Rest of fix 2: coordinator.mjs, new-app, harness.md, project-instruction templates and the lint that fails on a GitHub tool name"
+  ]
+}
