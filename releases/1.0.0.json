@@ -25,9 +25,12 @@
   "notVerified": [
     "Creating a brand-new repo's first files through gh has not been run since the GitHub tools changed; the next new app will exercise it (the App-Studio Owner decided on 2026-12-16 that no further end-to-end run happens before the freeze).",
     "No review was run on the new reviews page; the procedures were moved word for word.",
+    "No test for this fix: wording and structure only; the existing lints and tests cover the moved paths",
     "A bare --version with no value is ignored and the cut takes the next free patch (the PR shows the version before it merges).",
     "The abort for a version not newer than main, and --version with --minor, have no test; the 1.0.0 cut exercises the flag first.",
-    "CI's verdict step and the review-ok label ran for the first time on PR #481 (a review thread added the label, CI accepted it, 2026-12-16); no other review-tier PR has used them yet."
+    "CI's new verdict step has not run on GitHub: ci.yml runs only from main, so it first runs after this merges. Its shell logic was run locally against a stand-in for GitHub (label cases for every tier).",
+    "No real review thread has added review-ok yet. The platform refused a delegated owner-ok on PR #448 and may refuse this label too; then the written fallback applies (the Owner decides from the review's three lines).",
+    "The standing delegation is still in project memory; it is deleted after this merges, as #368 says."
   ],
   "changes": [
     {
