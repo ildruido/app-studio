@@ -8,7 +8,7 @@
 //   7. no two of the core and the modules ship a skill or an agent under one name
 //   3. the old persona name "Ale" in shipped files or current docs (the personas are App-Studio Owner,
 //      App Creator, Tester, Admin); known leftovers are listed in ALLOW with a reason
-//   4. studio-only vocabulary (owner-ok, tier:owner, release-check ...) inside shipped skills/templates/packs
+//   4. studio-only vocabulary (owner-ok, review-ok, tier:owner, release-check ...) inside shipped skills/templates/packs
 //   6. agents never tell themselves to read CLAUDE.md (Claude Code already loads it into a custom agent's context)
 //   5. `studio-sync.mjs <command>` mentioned in shipped files or docs must be a command the tool has
 //   8. a model name in prose: shipped and current docs name roles ("the review model"); only the "Models" table in
@@ -108,7 +108,7 @@ for (const f of [...textFiles(["plugins", "packs", "docs"]), join(root, "README.
 }
 
 // 4. studio-only vocabulary in what apps get
-const STUDIO_ONLY = /owner-ok|tier:owner|ALL_NEED_OWNER|release-check\.mjs|scripts\/tier\.mjs/;
+const STUDIO_ONLY = /owner-ok|review-ok|tier:owner|tier:review|ALL_NEED_OWNER|release-check\.mjs|scripts\/tier\.mjs/;
 for (const f of textFiles(["plugins", "packs"])) {
   readFileSync(f, "utf8").split("\n").forEach((line, i) => {
     if (STUDIO_ONLY.test(line) && !/core-lint|packs\/README/.test(rel(f)))

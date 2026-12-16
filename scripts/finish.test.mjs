@@ -130,6 +130,29 @@ test("owner tier: ask once, record the OK, re-add the label when only main or th
   assert.match(decide(base({ ctx: owner, facts: { labels: ["owner-ok"] } })).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge -f merge_method=squash -f sha=/);
 });
 
+
+test("review tier: ask the coordinator for a review once, then wait; review-ok or owner-ok merges; the thread never adds review-ok", () => {
+  const review = { tier: "review", tierReasons: ["review: scripts/tier.mjs is a tier rule", "auto: docs/x.md is docs"] };
+  const red = { jobs: { ...green, check: "failure" } };
+  const ask = decide(base({ ctx: review, facts: red }));
+  assert.equal(ask.type, "review");
+  assert.match(ask.ask, /PR #10 .*needs an independent review because scripts\/tier\.mjs is a tier rule\. .*different model/);
+  assert.match(ask.text, /coordinator.*never add review-ok yourself/);
+  assert.equal(ask.update.reviewAsked, "own1");
+  assert.equal(JSON.stringify(ask).includes('"review-ok"]'), false, "no step adds the label");
+  const held = decide(base({ ctx: review, facts: red, st: { reviewAsked: "own1" } }));
+  assert.equal(held.type, "hold");
+  assert.equal(held.steps, undefined);
+  // the PR's own changes changed since the review was asked: ask again
+  assert.equal(decide(base({ ctx: review, facts: red, st: { reviewAsked: "older" } })).type, "review");
+  for (const label of ["review-ok", "owner-ok"])
+    assert.match(decide(base({ ctx: review, facts: { labels: [label] } })).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge /, label);
+  // after an escalation the Owner's recorded OK is added as owner-ok, never as review-ok
+  assert.match(decide(base({ ctx: review, facts: red, st: { ownerOk: { fp: "own1" } } })).steps[0], /"owner-ok"/);
+  // review-ok does not satisfy the owner tier
+  assert.equal(decide(base({ ctx: { tier: "owner", tierReasons: [] }, facts: { ...red, labels: ["review-ok"] } })).type, "ask");
+});
+
 test("other tiers: merge when green, else switch on auto-merge once, then wait", () => {
   assert.match(decide(base()).steps[0], /^gh api -X PUT repos\/o\/r\/pulls\/10\/merge /);
   const pending = { jobs: { ...green, check: "failure" } };

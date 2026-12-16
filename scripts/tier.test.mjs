@@ -1,34 +1,67 @@
 // Run: node --test scripts/tier.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addsAction, classify, wordingOnly } from "./tier.mjs";
+import { MARKS } from "./approval-model.mjs";
+import { addsAction, approvalLine, classify, wordingOnly } from "./tier.mjs";
 
 const files = (o = {}) => (p) => o[p] ?? null;
 const tier = (changed, extra = {}) => classify({ changed, before: files(), after: files(), ...extra }).tier;
 
-test("paths set the tier; unknown files go to the owner tier", () => {
+test("paths set the tier; the machinery is the review tier; a file of no known kind is automatic", () => {
   assert.equal(tier(["docs/archive/HANDOVER-2026-11.md", "CHANGELOG.md", "README.md"]), "auto");
   assert.equal(tier(["scripts/studio-sync.test.mjs"]), "auto");
   assert.equal(tier(["plugins/studio/skills/x/SKILL.md"]), "live");
   assert.equal(tier(["packs/web/x.ts", "docs/a.md"]), "live");
   assert.equal(tier(["scripts/studio-sync.mjs"]), "live");
-  for (const f of ["scripts/studio-env.mjs", "scripts/env-setup.sh", ".github/workflows/ci.yml", "scripts/tier.mjs", "scripts/tier.test.mjs", "scripts/core-lint.mjs", "scripts/release-check.mjs"])
-    assert.equal(tier([f]), "owner", f);
-  assert.equal(tier(["something-new.txt"]), "owner");
-  assert.equal(tier([".gitignore", "docs/a.md"]), "owner");
+  for (const f of [
+    "scripts/studio-env.mjs", "scripts/env-setup.sh", ".github/workflows/ci.yml", "scripts/tier.mjs", "scripts/tier.test.mjs", "scripts/core-lint.mjs", "scripts/release-check.mjs",
+    "scripts/own-fp.mjs", "scripts/ci-guard.test.mjs", "scripts/merge-queue.mjs", "scripts/finish.mjs", "scripts/finish.test.mjs", "scripts/gh-actions.mjs",
+    "scripts/live-check.mjs", "scripts/live-check-relay.mjs", "scripts/branch-gate.mjs", "scripts/scenario-cover.mjs", "scripts/canary.mjs",
+    "plugins/studio/hooks/check.mjs", "plugins/studio/hooks/pre-push", "plugins/studio/templates/settings.json",
+  ])
+    assert.equal(tier([f]), "review", f);
+  assert.equal(tier(["something-new.txt"]), "auto");
+  assert.equal(tier([".gitignore", "docs/a.md"]), "auto");
+  assert.equal(tier(["scripts/coordinator.mjs"]), "auto");
 });
 
-test("release records are auto, the release script is owner", () => {
+test("release records are auto, the release script is the review tier", () => {
   assert.equal(tier(["releases/0.38.0.json", "CHANGELOG.md"]), "auto");
-  assert.equal(tier(["scripts/release.mjs"]), "owner");
+  assert.equal(tier(["scripts/release.mjs"]), "review");
 });
 test("the highest tier wins", () => {
-  assert.equal(tier(["docs/a.md", "plugins/studio/x.md", ".github/workflows/ci.yml"]), "owner");
+  assert.equal(tier(["docs/a.md", "plugins/studio/x.md", ".github/workflows/ci.yml"]), "review");
+  assert.equal(tier(["docs/a.md", "plugins/studio/x.md", ".github/workflows/ci.yml", "scripts/approval-model.mjs"]), "owner");
+});
+
+test("the approval rules themselves are the owner tier: the model in code, its test, and the marked part of GOVERNANCE", () => {
+  assert.equal(tier(["scripts/approval-model.mjs"]), "owner");
+  assert.equal(tier(["scripts/approval-model.test.mjs"]), "owner");
+  const G = "docs/GOVERNANCE.md";
+  const doc = (rules, rest = "Other text here.") => `# T\n\n${rest}\n\n${MARKS.start}\n${rules}\n${MARKS.end}\n`;
+  const run = (b, a) => classify({ changed: [G], before: files({ [G]: b }), after: files({ [G]: a }) });
+  const changed = run(doc("| A product thing | **Owner** | a label |"), doc("| A product thing | **Automatic** | a label |"));
+  assert.equal(changed.tier, "owner");
+  assert.ok(changed.kinds.includes("approval-rules"));
+  // a rule change elsewhere in GOVERNANCE is a rule file: the review tier
+  assert.equal(run(doc("| a | b | c |"), doc("| a | b | c |", "Other text here, never.")).tier, "review");
+  // inside the marked part there is no wording-only pass: one word can turn a rule around
+  assert.equal(run(doc("| A product thing | b | c |"), doc("| A product matter | b | c |")).tier, "owner");
+  assert.equal(run(doc("- a review on a different model"), doc("- a review on a same model")).tier, "owner");
+  assert.equal(run(doc("- a read-only review thread"), doc("- a writing review thread")).tier, "owner");
+  // the same small edit outside the marks stays wording only
+  assert.equal(run(doc("| a | b | c |", "Other text here."), doc("| a | b | c |", "Other words here.")).tier, "auto");
+  // a lost mark, or marks that appear, count as a change to the approval rules
+  assert.equal(run(doc("| a | b | c |"), doc("| a | b | c |").replace(MARKS.end, "")).tier, "owner");
+  assert.equal(run("# T\n", doc("| a | b | c |")).tier, "owner");
 });
 
 test("a label can raise a tier, never lower it; the off switch sends everything to the owner tier", () => {
   assert.equal(tier(["docs/a.md"], { labels: ["tier:owner"] }), "owner");
-  assert.equal(tier([".github/workflows/ci.yml"], { labels: ["tier:auto", "other"] }), "owner");
+  assert.equal(tier(["docs/a.md"], { labels: ["tier:review"] }), "review");
+  assert.equal(tier(["scripts/approval-model.mjs"], { labels: ["tier:review"] }), "owner");
+  assert.equal(tier([".github/workflows/ci.yml"], { labels: ["tier:auto", "other"] }), "review");
+  assert.equal(tier([".github/workflows/ci.yml"], { labels: ["review-ok"] }), "review");
   assert.equal(tier(["docs/a.md"], { allNeedOwner: true }), "owner");
   assert.equal(tier(["docs/a.md"], { labels: ["studio-backlog"] }), "auto");
 });
@@ -42,13 +75,18 @@ test("old names are gone: tier:ale, allNeedAle and the Ale action step no longer
   assert.equal(tier(["CHANGELOG.md"], { addedChangelog: ["- x. **Admin action:** do it."] }), "owner");
 });
 
-test("removing a test sends the PR to the owner tier; adding one does not", () => {
+test("removing or skipping a test sends the PR to the review tier; adding one does not", () => {
   const t = (n) => Array.from({ length: n }, (_, i) => `test("case ${i}", () => {});`).join("\n");
   const f = "scripts/studio-sync.test.mjs";
   assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(4) }) }), "auto");
-  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(2) }) }), "owner");
-  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files() }), "owner");
-  assert.equal(tier(["packs/web/a.test.ts"], { before: files({ "packs/web/a.test.ts": "it('a', () => {})\nit('b', () => {})" }), after: files({ "packs/web/a.test.ts": "it('a', () => {})" }) }), "owner");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(2) }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files() }), "review");
+  assert.equal(tier(["packs/web/a.test.ts"], { before: files({ "packs/web/a.test.ts": "it('a', () => {})\nit('b', () => {})" }), after: files({ "packs/web/a.test.ts": "it('a', () => {})" }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("test(", "test.skip(") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("test(", "test.todo(") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("() => {}", "{ skip: true }, () => {}") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3) }), after: files({ [f]: t(3).replace("() => {}", "{ timeout: 5, todo: true }, () => {}") }) }), "review");
+  assert.equal(tier([f], { before: files({ [f]: t(3).replace("test(", "test.skip(") }), after: files({ [f]: t(3) }) }), "auto");
 });
 
 test("a changelog line that adds an App or Admin action goes to the owner tier", () => {
@@ -62,11 +100,9 @@ test("a changelog line that adds an App or Admin action goes to the owner tier",
   assert.equal(tier(["CHANGELOG.md"], { addedChangelog: ["- x. No **App action**, no **Admin action**."] }), "auto");
 });
 
-test("more than 400 changed lines go to the owner tier; tests and the changelog don't count", () => {
+test("size alone never raises a tier: a big change that follows its issue is automatic", () => {
   const n = (path, lines) => ({ path, lines });
-  assert.equal(tier(["docs/a.md"], { numstat: [n("docs/a.md", 401)] }), "owner");
-  assert.equal(tier(["docs/a.md"], { numstat: [n("docs/a.md", 400)] }), "auto");
-  assert.equal(tier(["docs/a.md", "CHANGELOG.md", "scripts/studio-sync.test.mjs"], { numstat: [n("docs/a.md", 10), n("CHANGELOG.md", 900), n("scripts/studio-sync.test.mjs", 900)] }), "auto");
+  assert.equal(tier(["docs/a.md"], { numstat: [n("docs/a.md", 4001)] }), "auto");
 });
 
 const DOC = [
@@ -135,15 +171,15 @@ test("wording check: two small edits far apart both count", () => {
 test("the on-demand governance files are rule files too", () => {
   const f = "docs/governance/ci-and-merge.md";
   const bad = classify({ changed: [f], before: files({ [f]: DOC }), after: files({ [f]: DOC.replace("some words", "some words, never") }) });
-  assert.equal(bad.tier, "owner");
+  assert.equal(bad.tier, "review");
 });
 
-test("a rule file with a wording-only change is Auto; with a rule change it is the owner tier", () => {
+test("a rule file with a wording-only change is Auto; with a rule change it is the review tier", () => {
   const f = "docs/GOVERNANCE.md";
   const ok = classify({ changed: [f], before: files({ [f]: DOC }), after: files({ [f]: DOC.replace("some words", "a few words") }) });
   assert.equal(ok.tier, "auto");
   const bad = classify({ changed: [f], before: files({ [f]: DOC }), after: files({ [f]: DOC.replace("some words", "some words, never") }) });
-  assert.equal(bad.tier, "owner");
+  assert.equal(bad.tier, "review");
   assert.match(bad.reasons.join("\n"), /rule file/);
 });
 
@@ -164,4 +200,12 @@ test("unreleased entries are release data: auto tier, never counted as size, and
   assert.equal(run(cut, { [E]: entry() }, { [R]: entry({ appActions: ["something new"] }) }, log), "owner");
   // A big record is still release data.
   assert.equal(run(cut, { [E]: entry() }, { [R]: entry() }, { numstat: [{ path: R, lines: 900 }, { path: E, lines: 30 }] }), "auto");
+});
+
+test("the printed approval line names the class and its labels", () => {
+  assert.equal(approvalLine("owner"), "Approval: Owner (label owner-ok)");
+  assert.equal(approvalLine("review"), "Approval: Independent review (label review-ok or owner-ok)");
+  assert.match(approvalLine("live"), /^Approval: Automatic \(.*branch live check\)$/);
+  assert.match(approvalLine("auto"), /^Approval: Automatic /);
+  assert.equal(approvalLine("something-new"), "Approval: Owner (label owner-ok)");
 });

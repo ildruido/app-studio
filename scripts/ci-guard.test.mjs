@@ -69,7 +69,7 @@ test("every step has run or uses, and the verdict step carries its inputs", () =
     for (const s of steps) assert.match(s, /^(?:[\s\S]*\n)?\s*(run|uses):|^uses:/m, `job ${name}: a step has neither run nor uses:\n${s.slice(0, 80)}`);
   }
   const v = stepBody("verdict");
-  for (const k of ["TIER_RESULT", "GATE_RESULT", "QUEUE_RESULT", "FORK", "GH_TOKEN", "HAS_OK"]) assert.match(v, new RegExp(`${k}:`));
+  for (const k of ["TIER_RESULT", "GATE_RESULT", "QUEUE_RESULT", "FORK", "GH_TOKEN", "ACCEPTS", "LABELS"]) assert.match(v, new RegExp(`${k}:`));
   assert.match(v, /\n\s+run: \|/);
 });
 
@@ -101,12 +101,14 @@ test("a removed owner-ok label reruns CI, and the merge queue runs only on a new
   assert.match(on, /push:\n\s+branches: \[main\]/);
 });
 
-test("check uses the owner label and tier names only", () => {
-  assert.match(text, /'owner-ok'/);
+test("check uses the owner and review labels and tier names only", () => {
+  assert.match(text, /owner-ok/);
+  assert.match(text, /review-ok/);
   assert.doesNotMatch(text, /ale-ok/);
   assert.match(text, /ALL_NEED_OWNER/);
   assert.doesNotMatch(text, /ALL_NEED_ALE/);
-  assert.match(text, /"\$TIER" = owner/);
+  assert.match(text, /"\$TIER" = review/);
+  assert.match(text, /"\$TIER" != auto \] && \[ "\$TIER" != live \]/);
   assert.doesNotMatch(text, /"\$TIER" = ale/);
 });
 
@@ -117,16 +119,17 @@ test("check is a job of the run, so it sits in the run's own check suite", () =>
 
 test("the owner OK is tied to the PR's own changes, not to the head commit", () => {
   assert.match(text, /scripts\/own-fp\.mjs --base/);
-  assert.match(text, /owner-ok-fingerprint/);
+  assert.match(text, /\$ok-fingerprint/);
+  assert.match(text, /"\$LABEL" = "\$ok"/);
   // a push alone no longer removes the label
   assert.doesNotMatch(text, /"\$ACTION" = synchronize/);
   // only a run for the current head commit may remove the label
   assert.match(text, /"\$current" = "\$HEAD_SHA"/);
 });
 
-test("any change under .github/ is the owner tier", () => {
+test("any change under .github/ is the review tier, never automatic", () => {
   const r = classify({ changed: [".github/workflows/ci.yml"], before: () => "", after: () => "" });
-  assert.equal(r.tier, "owner");
+  assert.equal(r.tier, "review");
 });
 
 // The wiki publisher (issue #149) holds a write token, so it gets the same kind of guard as ci.yml.

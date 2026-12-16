@@ -1,0 +1,31 @@
+{
+  "id": "20261216-368-vteorv",
+  "date": "2026-12-16",
+  "bump": "patch",
+  "summary": "one approval table (Owner, independent review, automatic) that GOVERNANCE, the tier rules and CI share, with a review-ok label beside owner-ok",
+  "kind": "internal",
+  "refs": {
+    "issues": [
+      368
+    ],
+    "ideas": [],
+    "pr": 478
+  },
+  "appCreator": [],
+  "appActions": [],
+  "adminActions": [],
+  "checks": {
+    "branch": {
+      "none": "internal change, apps never receive it"
+    },
+    "main": []
+  },
+  "status": {
+    "main": "not needed"
+  },
+  "notVerified": [
+    "CI's new verdict step has not run on GitHub: ci.yml runs only from main, so it first runs after this merges. Its shell logic was run locally against a stand-in for GitHub (label cases for every tier).",
+    "No real review thread has added review-ok yet. The platform refused a delegated owner-ok on PR #448 and may refuse this label too; then the written fallback applies (the Owner decides from the review's three lines).",
+    "The standing delegation is still in project memory; it is deleted after this merges, as #368 says."
+  ]
+}
