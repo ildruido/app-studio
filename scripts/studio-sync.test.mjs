@@ -3564,7 +3564,24 @@ test("gh route: merging this app's PR needs the commit named, and the gate reads
   assert.match(merge("(export GH_REPO=ildruido/other); gh api -X PUT repos/{owner}/{repo}/pulls/7/merge").stderr, /does not name the commit/, "a subshell's GH_REPO ends with it");
   ghAnswers({ runs: green });
   assert.equal(merge(`gh api -X PUT ${R}/pulls/7/merge -f sha=${sha.slice(0, 12)}`).status, 0, "a short sha of the head commit");
-  assert.equal(ghCalls()[2], `api ${R}/commits/${sha.slice(0, 12)}/check-runs?per_page=100&page=1`);
+  assert.equal(ghCalls()[2], `api ${R}/commits/${sha}/check-runs?per_page=100&page=1`, "the checks are read for the full head commit");
+  // Forms where GitHub could merge something other than what was judged: refused before anything is read.
+  ghAnswers({ runs: green });
+  for (const [command, why] of [
+    [`gh api -X PUT ${R}/pulls/$N/merge -f merge_method=squash -f sha=${sha}`, /does not write the PR number as a number/],
+    [`gh api -X PUT ${R}/pulls/7/merge --input body.json -f sha=${sha}`, /takes its body from a file/],
+    [`gh api -X PUT ${R}/pulls/7/merge -F sha=fedcba9876543210fedcba9876543210fedcba98 -f sha=${sha}`, /names the commit more than once/],
+  ]) {
+    out = merge(command);
+    assert.equal(out.status, 2, command);
+    assert.match(out.stderr, why, command);
+  }
+  assert.deepEqual(ghCalls(), []);
+  // An answer the gate does not expect refuses; it never crashes.
+  ghAnswers({ runs: [null] });
+  out = merge();
+  assert.equal(out.status, 2, out.stderr);
+  assert.match(out.stderr, /could not judge what GitHub answered/);
   // Auto-merge needs no check read (GitHub waits for the checks itself); the branch-merge endpoint is never the way.
   ghAnswers({ fail: "must not be asked" });
   assert.equal(merge(`gh api -X PUT ${R}/pulls/7/ccr/auto_merge -f merge_method=squash`).status, 0);

@@ -661,7 +661,7 @@ function ownerMergedRepos() {
  * The merge and write rules, for one GitHub action whichever way it is made (a GitHub tool, or the gh command line).
  * kind: "merge" | "merges" (the branch-merge endpoint) | "automerge" | "review" | "write". Blocks (exit 2) or returns.
  */
-async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route, transcript }) {
+async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route, transcript, form }) {
   const mine = originRepo();
   const key = `${owner}/${repo}`.toLowerCase();
   if (isHarnessRepo(owner, repo) && !(mine ?? "").endsWith("/app-studio")) block(HARNESS_MSG);
@@ -694,7 +694,7 @@ async function githubRules({ kind, owner, repo, pullNumber, sha, approves, route
   if (kind === "review" || !here) return;
   if (kind === "merges")
     block(`Merge blocked: merge this app's work through its pull request (\`gh api -X PUT repos/${owner}/${repo}/pulls/<number>/merge\`), so its checks and its review and QA results are judged.`);
-  const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha }, route);
+  const verdict = kind === "automerge" ? "" : mergeVerdict(transcript, { owner, repo, pullNumber, sha, form }, route);
   if (verdict) {
     const number = /^\d+$/.test(`${pullNumber ?? ""}`) ? pullNumber : "<number>";
     block(
@@ -908,7 +908,15 @@ function ghAction(call) {
     const event = field("event");
     approves = input ? null : event === undefined ? false : vague(event) || event.startsWith("@") ? null : /^approve$/i.test(event);
   }
-  return { kind, repo, repos: here?.repos, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text };
+  // A merge whose PR or commit GitHub may read differently from this check (#474 review): the PR number not written as a
+  // number, a body file (gh then sends the fields in the query string and the file as the body), or the commit given twice.
+  let form;
+  if (kind === "merge") {
+    if (!/^\d+$/.test(tail[1] ?? "")) form = "the merge call does not write the PR number as a number (`pulls/<number>/merge`; not a variable), so this check can't read which PR it merges";
+    else if (input) form = "the merge call takes its body from a file (`--input`), so this check can't read which commit it merges; pass the fields in the command (`-f merge_method=squash -f sha=<head sha>`)";
+    else if (fields.filter((f) => f.startsWith("sha=")).length > 1) form = "the merge call names the commit more than once, so this check can't tell which one GitHub merges; write `-f sha=<head sha>` once";
+  }
+  return { kind, repo, repos: here?.repos, pullNumber: tail[0].toLowerCase() === "pulls" ? tail[1] : undefined, sha: field("sha"), approves, unclear: method === null, text, form };
 }
 
 /** Applies the merge and write rules to every gh call in a Bash command. Blocks (exit 2) or returns. */
@@ -943,7 +951,7 @@ async function ghGate(cmd, cwd, transcript) {
       const covered = (isHarnessRepo(repo.owner, repo.repo) && !(mine ?? "").endsWith("/app-studio")) || key === mine || ownerMergedRepos().includes(key);
       if (!covered) continue;
       if (a.unclear) undetermined("the method or the path holds something only the shell can expand");
-      await githubRules({ kind: a.kind, owner: repo.owner, repo: repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript });
+      await githubRules({ kind: a.kind, owner: repo.owner, repo: repo.repo, pullNumber: a.pullNumber, sha: a.sha, approves: a.approves, route: "gh", transcript, form: a.form });
     }
   }
 }
@@ -1004,6 +1012,8 @@ function ghMergeVerdict(pr, sha) {
     if (!head) return unread(`PR #${pr.pullNumber} of ${pr.owner}/${pr.repo}`, { error: "GitHub's answer names no head commit" });
     if (!head.startsWith(sha)) return `the commit the merge names (${sha.slice(0, 12)}) is not the head of PR #${pr.pullNumber} (${head.slice(0, 12)}): something was pushed since. Read the PR again and judge the checks of its head commit`;
     base = pull.body?.base?.ref ?? null;
+    // From here on the full head commit is read, never a short form GitHub could take for a branch or tag of that name.
+    sha = head;
   }
   let required = [];
   if (base) {
@@ -1073,7 +1083,13 @@ function mergeVerdict(transcript, pr, route) {
   const sha = /^[0-9a-f]{7,40}$/i.test(`${pr.sha ?? ""}`) ? `${pr.sha}`.toLowerCase() : null;
   if (route === "gh") {
     if (!sha) return "the merge call does not name the commit it merges, written out literally (`-f sha=<head sha>`, or `--match-head-commit <head sha>` with `gh pr merge`; not a variable), so its checks can't be matched to it";
-    return ghMergeVerdict(pr, sha);
+    if (pr.form) return pr.form;
+    // Anything unexpected in GitHub's answers refuses: a hook that crashes (exit 1) would let the merge through.
+    try {
+      return ghMergeVerdict(pr, sha);
+    } catch (e) {
+      return `this check could not judge what GitHub answered about the PR's checks (${String(e?.message ?? e).slice(0, 120)}), so they can't be confirmed. Nothing was merged`;
+    }
   }
   const sameRepo = (owner, repo) => `${owner}/${repo}`.toLowerCase() === `${pr.owner}/${pr.repo}`.toLowerCase();
   if (!transcript || !existsSync(transcript)) return "the session transcript can't be read, so the PR's checks can't be confirmed";
