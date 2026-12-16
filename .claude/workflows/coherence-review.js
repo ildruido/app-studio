@@ -1,7 +1,7 @@
 export const meta = {
   name: 'coherence-review',
   description: 'Judgement part of the coherence review (docs/governance/reviews.md step 2-3): one agent per independent check (sonnet, low effort), then one to merge the verdicts. About 6 agents; each check reads most of the shipped text (about 65K tokens), so roughly 300K tokens (an estimate, not measured). One thread reading by hand costs less while the text fits in one context (docs/governance/reviews.md). Run only on the App-Studio Owner\'s yes. Args: the JSON of docs/audits/harness-audit.json.',
-  whenToUse: 'When the App-Studio Owner asks for a coherence review after changes to GOVERNANCE, a skill, the app template or the routing. Run scripts/coherence-lint.mjs first.',
+  whenToUse: 'When the App-Studio Owner asks for a coherence review, or a new model becomes the default for app threads and he agrees to one. Run scripts/coherence-lint.mjs first.',
   phases: [
     { title: 'Checks', detail: 'one agent per check' },
     { title: 'Report', detail: 'rank findings by product impact' },
