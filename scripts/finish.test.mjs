@@ -292,6 +292,7 @@ test("a help flag, an unknown flag or a stray word never runs a command (owner-o
     assert.ok(argProblem(bad[0], bad[1]), `${bad[0]} ${bad[1].join(" ")} must be refused`);
   }
   assert.equal(argProblem("owner-ok", []), null);
+  assert.equal(argProblem("release", ["--version", "1.0.0"]), null);
   assert.equal(argProblem("next", ["--pr", "5", "--facts", "f.json"]), null);
   assert.equal(argProblem("start", ["--issue", "1", "--minor", "--what", "a"]), null);
 });

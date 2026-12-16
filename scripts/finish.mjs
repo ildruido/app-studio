@@ -398,7 +398,7 @@ export function writeRelease(st) {
     if (cmp(now.version, old) <= 0) { const [a, b, c] = parts(old); now.version = `${a}.${b}.${c + 1}`; writeJson(p, now); console.log(`Pack ${pack}: version raised to ${now.version}.`); }
   }
   if (st.cut) {
-    if (st.version && !versionFree(st.version, mainVersions())) { console.log(`Version ${st.version} is taken on main: taking the next free one.`); delete st.version; }
+    if (st.version && !versionFree(st.version, mainVersions())) { if (st.named) die(`Version ${st.version} is not newer than main's latest: pick another.`); console.log(`Version ${st.version} is taken on main: taking the next free one.`); delete st.version; }
     st.cutDate ??= today();
     const r = sh("node", [join(here, "release.mjs"), "cut", "--studio", process.cwd(), "--json", "--date", st.cutDate, ...(st.version ? ["--version", st.version] : []), ...(st.inputs.minor ? ["--minor"] : []), ...(st.pr ? ["--pr", String(st.pr)] : []), ...(st.release && st.inputs.cutSummary ? ["--summary", st.inputs.cutSummary] : [])]);
     const rec = (() => { try { return JSON.parse(r.out); } catch { return null; } })();
@@ -517,7 +517,7 @@ function parseArgs(argv) {
 // Flags each command accepts. Anything else (--help, a typo, a stray word) prints usage and runs nothing, so a help flag can never record an OK.
 const FLAGS = {
   start: ["issue", "idea", "title", "summary", "not-verified", "app-creator", "app-action", "admin-action", "scenarios", "no-branch-check", "skip-scenario", "main-scenarios", "minor", "what", "test", "pr-prefix", "pr-suffix", "trailer", "no-test", "release-now"],
-  release: ["minor", "summary", "pr-prefix", "pr-suffix", "trailer"],
+  release: ["minor", "version", "summary", "pr-prefix", "pr-suffix", "trailer"],
   next: ["pr", "facts", "live-result"],
   push: ["message"],
   "owner-ok": [],
@@ -637,7 +637,8 @@ function release(o) {
   const st = { branch, release: true, cut: true, kind: "internal", inputs: { minor: !!o.minor, cutSummary: typeof o.summary === "string" ? o.summary : undefined, prPrefix: o.prPrefix, prSuffix: o.prSuffix, trailer: list(o.trailer), issues: [] } };
   const old = loadState();
   if (continuesRun(old, branch) && old.release) Object.assign(st, { version: old.version, cutDate: old.cutDate });
-  if (typeof o.version === "string") { if (!/^\d+\.\d+\.\d+$/.test(o.version)) die(`--version needs X.Y.Z, got "${o.version}".`); st.version = o.version; } // a named cut, e.g. 1.0.0 (#368); the cut still refuses a version main already has
+  if (o.version !== undefined && o.minor) die("--version and --minor exclude each other.");
+  if (typeof o.version === "string") { if (!/^\d+\.\d+\.\d+$/.test(o.version)) die(`--version needs X.Y.Z, got "${o.version}".`); st.version = o.version; st.named = true; } // a named cut, e.g. 1.0.0 (#368); a named version not newer than main aborts the cut
   if (workingChanges().length) die("A release is cut on a clean branch: commit or drop the changes here first.");
   syncMain();
   const own = changedFiles().filter((f) => !isBookkeeping(f));
